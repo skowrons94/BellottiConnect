@@ -11,6 +11,7 @@ import '../ssh.dart';
 import '../store.dart';
 import 'files.dart';
 import 'host_edit.dart';
+import 'shared_list.dart';
 import 'terminal.dart';
 
 class HomeScreen extends StatelessWidget {
@@ -20,16 +21,22 @@ class HomeScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = App.i;
     return Scaffold(
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => editHost(context, null),
+        icon: const Icon(Icons.add),
+        label: const Text('Add computer'),
+      ),
       appBar: AppBar(
         title: const Text('Bellotti Connect'),
         actions: [
-          IconButton(tooltip: 'Add a computer', icon: const Icon(Icons.add), onPressed: () => editHost(context, null)),
           PopupMenuButton<String>(
             onSelected: (v) => _menu(context, v),
             itemBuilder: (_) => const [
+              PopupMenuItem(value: 'shared', child: Text('Shared host list…')),
+              PopupMenuItem(value: 'update', child: Text('Update the host list')),
+              PopupMenuDivider(),
               PopupMenuItem(value: 'import', child: Text('Import a host list…')),
               PopupMenuItem(value: 'export', child: Text('Export the host list…')),
-              PopupMenuItem(value: 'restore', child: Text('Restore the Bellotti hosts')),
               PopupMenuDivider(),
               PopupMenuItem(value: 'disconnect', child: Text('Disconnect all')),
               PopupMenuItem(value: 'forget', child: Text('Forget saved passwords')),
@@ -64,7 +71,7 @@ class HomeScreen extends StatelessWidget {
               ),
               Expanded(
                 child: ListView(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
                   children: [
                     if (tunnels.isNotEmpty) _TunnelsCard(tunnels: tunnels),
                     for (final g in groups.entries) ...[
@@ -77,7 +84,7 @@ class HomeScreen extends StatelessWidget {
                     if (hosts.isEmpty)
                       const Padding(
                         padding: EdgeInsets.all(32),
-                        child: Center(child: Text('No computers yet. Add one with +.')),
+                        child: Center(child: Text('No computers yet.')),
                       ),
                   ],
                 ),
@@ -92,6 +99,20 @@ class HomeScreen extends StatelessWidget {
   Future<void> _menu(BuildContext context, String v) async {
     final app = App.i;
     switch (v) {
+      case 'shared':
+        await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SharedListScreen()));
+      case 'update':
+        if (!app.store.listSource.isSet) {
+          if (!context.mounted) return;
+          await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SharedListScreen()));
+          return;
+        }
+        final host = app.store.byId[app.store.listSource.host];
+        if (host == null || !context.mounted) {
+          await app.updateList();
+        } else {
+          await withHost(context, host, () => app.updateList(), what: 'Reading the list on ${host.name}…');
+        }
       case 'import':
         final files = await FilePicker.pickFiles(dialogTitle: 'Host list (.json)');
         if (files.isEmpty) return;
@@ -117,9 +138,6 @@ class HomeScreen extends StatelessWidget {
         final f = File('$dir${Platform.pathSeparator}bellotti-hosts.json');
         await f.writeAsString(text);
         toast('Saved ${f.path} (no passwords).');
-      case 'restore':
-        final n = await app.store.restoreDefaults();
-        toast(n == 0 ? 'All Bellotti hosts are already there.' : '$n hosts restored.');
       case 'disconnect':
         await app.tunnels.stopAll();
         app.connections.disconnectAll();

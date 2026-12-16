@@ -14,6 +14,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'defaults.dart';
 import 'model.dart';
+import 'shared_list.dart';
 import 'ssh.dart';
 
 class KeychainSecrets implements Secrets {
@@ -79,7 +80,26 @@ class AppStore {
   Map<String, Host> get byId => {for (final h in hosts) h.id: h};
   File get _hostsFile => File(p.join(dir.path, 'hosts.json'));
   File get _prefsFile => File(p.join(dir.path, 'prefs.json'));
-  late final knownHosts = KnownHosts(File(p.join(dir.path, 'known_hosts')), builtIn: builtInKeys);
+  late final knownHosts = KnownHosts(
+    File(p.join(dir.path, 'known_hosts')),
+    builtIn: builtInKeys,
+    fromList: () => [
+      for (final h in hosts)
+        for (final k in h.hostKeys) '${h.id} $k',
+    ].join('\n'),
+  );
+
+  ListSource get listSource => ListSource.fromJson(prefs['sharedList']);
+  Future<void> setListSource(ListSource s) => setPref('sharedList', s.toJson());
+  DateTime? get listUpdated => DateTime.tryParse('${prefs['listUpdated'] ?? ''}');
+
+  /// Follow the shared list [text]; see mergeShared.
+  Future<MergeResult> applyShared(String text) async {
+    final r = mergeShared(hosts, parseList(text));
+    await save();
+    await setPref('listUpdated', DateTime.now().toIso8601String());
+    return r;
+  }
 
   static Future<AppStore> open() async {
     final dir = await getApplicationSupportDirectory();
@@ -157,6 +177,7 @@ class AppStore {
     final j = jsonDecode(text) as Map<String, dynamic>;
     final incoming = [for (final h in j['hosts'] as List) Host.fromJson(Map<String, dynamic>.from(h as Map))];
     for (final h in incoming) {
+      h.shared = false;
       final old = byId[h.id];
       if (old != null && h.username.isEmpty) h.username = old.username;
       final i = hosts.indexWhere((x) => x.id == h.id);
@@ -168,19 +189,6 @@ class AppStore {
     }
     await save();
     return incoming.length;
-  }
-
-  /// Puts back the Bellotti hosts that are missing (nothing else changes).
-  Future<int> restoreDefaults() async {
-    var n = 0;
-    for (final h in bellottiHosts()) {
-      if (!hosts.any((x) => x.id == h.id)) {
-        hosts.add(h);
-        n++;
-      }
-    }
-    await save();
-    return n;
   }
 
   /// Where downloads go when the platform has no folder picker worth using.

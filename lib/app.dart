@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'model.dart';
+import 'shared_list.dart';
 import 'ssh.dart';
 import 'store.dart';
 import 'transfer.dart';
@@ -22,6 +23,12 @@ class App {
       prompter: DialogPrompter(),
     );
     tunnels = Tunnels(connections);
+    // Follow the shared list whenever its computer is connected anyway (no
+    // extra login), at most every ten minutes.
+    connections.changes.listen((_) {
+      final src = store.listSource;
+      if (src.url.isEmpty && src.isSet && connections.isConnected(src.host)) updateList(quiet: true);
+    });
   }
   static late App i;
   final AppStore store;
@@ -32,8 +39,35 @@ class App {
   /// What is being waited for (shown as a banner), or null.
   final busy = ValueNotifier<String?>(null);
 
-  static Future<void> init() async => i = App._(await AppStore.open());
+  static Future<void> init() async {
+    i = App._(await AppStore.open());
+    final src = i.store.listSource;
+    if (src.url.isNotEmpty) i.updateList(quiet: true);
+  }
+
   static void initWith(AppStore store) => i = App._(store);
+
+  bool _updating = false;
+
+  /// Fetch and follow the shared list. [quiet]: only when it has not been
+  /// read for ten minutes, and say something only when the list changed.
+  Future<MergeResult?> updateList({bool quiet = false}) async {
+    final src = store.listSource;
+    if (!src.isSet || _updating) return null;
+    final last = store.listUpdated;
+    if (quiet && last != null && DateTime.now().difference(last) < const Duration(minutes: 10)) return null;
+    _updating = true;
+    try {
+      final r = await store.applyShared(await fetchList(src, connections, store.byId));
+      if (!quiet || !r.nothing) toast('Host list: $r');
+      return r;
+    } catch (e) {
+      if (!quiet) toast('Could not read the shared list: $e', error: true);
+      return null;
+    } finally {
+      _updating = false;
+    }
+  }
 
   /// Fires on any change the home screen shows.
   Stream<void> get changes => StreamGroupLite.merge([store.changes, connections.changes, tunnels.changes]);

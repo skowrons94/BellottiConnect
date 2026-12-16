@@ -56,7 +56,11 @@ class Host {
     this.notes = '',
     this.startPath = '',
     List<Forward>? forwards,
-  }) : forwards = forwards ?? [];
+    this.shared = false,
+    this.sharedAccount = false,
+    List<String>? hostKeys,
+  }) : forwards = forwards ?? [],
+       hostKeys = hostKeys ?? [];
 
   /// Unique, also the name its host key is recorded under (like HostKeyAlias).
   final String id;
@@ -76,6 +80,18 @@ class Host {
   String startPath;
   List<Forward> forwards;
 
+  /// Comes from the shared host list: an update of the list replaces it
+  /// (all but the user name typed here), and removes it when it is gone.
+  bool shared;
+
+  /// The user name is an account everyone uses (shades, luna): it goes into
+  /// the shared list. A personal one never does.
+  bool sharedAccount;
+
+  /// Its SSH host keys ("type base64"), carried by the shared list so a new
+  /// computer is trusted without asking.
+  List<String> hostKeys;
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
@@ -87,6 +103,9 @@ class Host {
     'notes': notes,
     'startPath': startPath,
     'forwards': forwards.map((f) => f.toJson()).toList(),
+    if (shared) 'shared': true,
+    if (sharedAccount) 'sharedAccount': true,
+    if (hostKeys.isNotEmpty) 'hostKeys': hostKeys,
   };
 
   factory Host.fromJson(Map<String, dynamic> j) => Host(
@@ -101,6 +120,12 @@ class Host {
     startPath: j['startPath'] as String? ?? '',
     forwards: [
       for (final f in (j['forwards'] as List? ?? const [])) Forward.fromJson(Map<String, dynamic>.from(f as Map)),
+    ],
+    shared: j['shared'] == true,
+    sharedAccount: j['sharedAccount'] == true,
+    hostKeys: [
+      for (final k in (j['hostKeys'] as List? ?? const []))
+        if (k is String && RegExp(r'^[a-z0-9@.-]+ [A-Za-z0-9+/=]+$').hasMatch(k.trim())) k.trim(),
     ],
   );
 

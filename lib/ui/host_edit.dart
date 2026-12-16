@@ -38,6 +38,7 @@ class _HostEditScreenState extends State<HostEditScreen> {
   late String? _jump = _h.jump;
   late final List<_ForwardRow> _forwards = _h.forwards.map(_ForwardRow.new).toList();
   bool _hasPassword = false, _hasKey = false;
+  late bool _sharedAccount = _h.sharedAccount;
 
   @override
   void initState() {
@@ -63,6 +64,15 @@ class _HostEditScreenState extends State<HostEditScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            if (_h.shared && App.i.store.listSource.isSet)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: Text(
+                  'From the shared list: an update of the list replaces your changes (except your user name). '
+                  'To change it for everyone, edit it and publish the list.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
             _field(_name, 'Name', required: true),
             _field(_hostname, 'Address (name or IP)', required: true),
             Row(
@@ -71,6 +81,14 @@ class _HostEditScreenState extends State<HostEditScreen> {
                 const SizedBox(width: 12),
                 SizedBox(width: 100, child: _field(_port, 'Port', number: true, required: true)),
               ],
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: _sharedAccount,
+              onChanged: (v) => setState(() => _sharedAccount = v ?? false),
+              title: const Text('Shared account (everyone logs in with this user name)'),
+              controlAffinity: ListTileControlAffinity.leading,
             ),
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
@@ -227,6 +245,9 @@ class _HostEditScreenState extends State<HostEditScreen> {
       group: _group.text.trim(),
       notes: _notes.text.trim(),
       startPath: _start.text.trim(),
+      shared: _h.shared,
+      sharedAccount: _sharedAccount,
+      hostKeys: _h.hostKeys,
       forwards: [
         for (final f in _forwards)
           Forward(

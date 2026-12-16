@@ -43,15 +43,30 @@ class ConnectError implements Exception {
 /// host id (like HostKeyAlias), so two networks with the same private
 /// addresses never mix up.
 class KnownHosts {
-  KnownHosts(this.file, {this.builtIn = ''});
+  KnownHosts(this.file, {this.builtIn = '', this.fromList});
   final File file;
 
   /// Keys shipped with the app (the Bellotti hosts).
   final String builtIn;
 
-  Future<SSHKnownHosts> load() async {
+  /// Keys the host list carries, as known_hosts lines.
+  final String Function()? fromList;
+
+  Future<String> _text() async {
     final own = await file.exists() ? await file.readAsString() : '';
-    return SSHKnownHosts.parse('$builtIn\n$own');
+    return '$builtIn\n${fromList?.call() ?? ''}\n$own';
+  }
+
+  Future<SSHKnownHosts> load() async => SSHKnownHosts.parse(await _text());
+
+  /// The keys trusted for [alias], as "type base64", to pass on in a list.
+  Future<List<String>> keysOf(String alias) async {
+    final keys = <String>{};
+    for (final line in (await _text()).split('\n')) {
+      final f = line.trim().split(RegExp(r'\s+'));
+      if (f.length >= 3 && f[0].split(',').contains(alias)) keys.add('${f[1]} ${f[2]}');
+    }
+    return keys.toList();
   }
 
   Future<void> add(String alias, Uint8List key) async {

@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:bellotti_connect/defaults.dart';
 import 'package:bellotti_connect/model.dart';
+import 'package:bellotti_connect/shared_list.dart';
 import 'package:bellotti_connect/ssh.dart';
 import 'package:bellotti_connect/transfer.dart';
 
@@ -83,6 +84,15 @@ Future<void> main(List<String> a) async {
   print(
     String.fromCharCodes(await daq.run('ls -R /tmp/bellotti-connect-check | head; rm -rf /tmp/bellotti-connect-check')),
   );
+  final src = ListSource(host: 'shades-daq', path: '/tmp/bellotti-connect-list.json');
+  final hostList = hosts.values.toList();
+  await publishList(src, c, hosts, await buildList(hostList, known));
+  final back = parseList(await fetchList(src, c, hosts));
+  print(
+    'list round trip: ${back.length} hosts, bellotti-data user "${back.first.username}", '
+    'shades-daq keys ${back.firstWhere((x) => x.id == 'shades-daq').hostKeys.length}',
+  );
+  await daq.run('rm -f /tmp/bellotti-connect-list.json');
   await tunnels.stopAll();
   c.disconnect('bellotti-data');
   print('after disconnect: ${hosts.keys.where(c.isConnected).toList()}');

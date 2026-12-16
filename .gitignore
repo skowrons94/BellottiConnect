@@ -47,5 +47,5 @@ app.*.map.json
 # Widget Preview related
 .widget_preview/
 
-# Screenshots rendered by test/screens
-test/screens/out/
+# Screenshots rendered by tool/screens_test.dart
+tool/out/
