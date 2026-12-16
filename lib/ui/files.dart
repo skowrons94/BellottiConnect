@@ -1,0 +1,421 @@
+import 'dart:io';
+
+import 'package:dartssh2/dartssh2.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../app.dart';
+import '../model.dart';
+import '../ssh.dart';
+import '../store.dart';
+import '../transfer.dart';
+
+/// Browse a computer's files; download files or whole folders, upload.
+/// There is no delete or rename: the data on these computers are not to be
+/// touched from here.
+class FilesScreen extends StatefulWidget {
+  const FilesScreen({super.key, required this.host});
+  final Host host;
+
+  @override
+  State<FilesScreen> createState() => _FilesScreenState();
+}
+
+class _FilesScreenState extends State<FilesScreen> {
+  SftpClient? _sftp;
+  String _path = '';
+  String _home = '';
+  List<SftpName> _entries = [];
+  bool _loading = true;
+  String? _error;
+  bool _showHidden = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _open());
+  }
+
+  Future<SftpClient?> _client() async {
+    if (_sftp != null && App.i.connections.isConnected(widget.host.id)) return _sftp;
+    final c = await withHost(context, widget.host, () async => (await App.i.connections.client(widget.host)).sftp());
+    _sftp = c;
+    return c;
+  }
+
+  Future<void> _open() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final sftp = await _client();
+    if (sftp == null) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = 'Not connected.';
+        });
+      }
+      return;
+    }
+    try {
+      _home = await sftp.absolute('.');
+      var start = widget.host.startPath.trim();
+      if (start.startsWith('~')) start = start.substring(1).replaceFirst(RegExp('^/'), '');
+      final want = start.isEmpty ? _home : (start.startsWith('/') ? start : p.posix.join(_home, start));
+      try {
+        await sftp.listdir(want);
+        _path = want;
+      } catch (_) {
+        _path = _home;
+      }
+    } catch (e) {
+      _path = '/';
+    }
+    await _list(_path);
+  }
+
+  Future<void> _list(String path) async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final sftp = await _client();
+      if (sftp == null) throw ConnectError('Not connected.');
+      final all = await sftp.listdir(path);
+      all.removeWhere((e) => e.filename == '.' || e.filename == '..');
+      final linkDirs = <String>{};
+      for (final e in all.where((e) => e.attr.isSymbolicLink)) {
+        try {
+          if ((await sftp.stat(p.posix.join(path, e.filename))).isDirectory) linkDirs.add(e.filename);
+        } catch (_) {}
+      }
+      _linkDirs = linkDirs;
+      all.sort((a, b) {
+        final da = _isDir(a), db = _isDir(b);
+        if (da != db) return da ? -1 : 1;
+        return a.filename.toLowerCase().compareTo(b.filename.toLowerCase());
+      });
+      if (!mounted) return;
+      setState(() {
+        _path = path;
+        _entries = all;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e is SftpStatusError ? '$path: ${e.message}' : '$e';
+      });
+    }
+  }
+
+  Set<String> _linkDirs = {};
+  bool _isDir(SftpName e) => e.attr.isDirectory || _linkDirs.contains(e.filename);
+
+  Future<String?> _downloadDir() async {
+    if (isMobile) return (await AppStore.mobileDownloads()).path;
+    final store = App.i.store;
+    final last = store.prefs['downloadDir'] as String?;
+    final dir =
+        await // Desktop only, where it returns a usable path.
+        // ignore: deprecated_member_use
+        FilePicker.getDirectoryPath(
+          dialogTitle: 'Download into…',
+          initialDirectory: last ?? (await getDownloadsDirectory())?.path,
+        );
+    if (dir != null) await store.setPref('downloadDir', dir);
+    return dir;
+  }
+
+  Future<void> _download(SftpName e) async {
+    final sftp = await _client();
+    if (sftp == null) return;
+    final dir = await _downloadDir();
+    if (dir == null) return;
+    App.i.transfers.download(sftp, p.posix.join(_path, e.filename), dir);
+    toast('Downloading ${e.filename} to $dir');
+  }
+
+  Future<void> _uploadFiles() async {
+    final picked = await FilePicker.pickFiles(dialogTitle: 'Upload to $_path');
+    if (picked.isEmpty) return;
+    final paths = <String>[];
+    for (final f in picked) {
+      final path = f.path;
+      if (path != null) {
+        paths.add(path);
+      } else {
+        // A file the system only hands out as a stream (Android): copy it first.
+        final tmp = Directory(p.join((await getTemporaryDirectory()).path, 'upload'));
+        await tmp.create(recursive: true);
+        final local = p.join(tmp.path, f.name);
+        await f.xFile.saveTo(local);
+        paths.add(local);
+      }
+    }
+    await _upload(paths);
+  }
+
+  Future<void> _uploadFolder() async {
+    final dir =
+        await // Desktop only, where it returns a usable path.
+        // ignore: deprecated_member_use
+        FilePicker.getDirectoryPath(dialogTitle: 'Upload a folder to $_path');
+    if (dir != null) await _upload([dir]);
+  }
+
+  Future<void> _upload(List<String> locals) async {
+    final sftp = await _client();
+    if (sftp == null) return;
+    final names = locals.map(p.basename).toSet();
+    final clash = _entries.where((e) => names.contains(e.filename)).map((e) => e.filename).toList();
+    if (clash.isNotEmpty && mounted) {
+      final ok = await confirm(
+        context,
+        'Replace?',
+        '${clash.join(', ')} already exist in $_path. Replace them?',
+        ok: 'Replace',
+      );
+      if (!ok) return;
+    }
+    final t = App.i.transfers.upload(sftp, locals, _path);
+    final dir = _path;
+    App.i.transfers.changes.firstWhere((_) => t.state != TransferState.running).then((_) {
+      if (mounted && _path == dir) _list(dir);
+    });
+  }
+
+  Future<void> _mkdir() async {
+    final name = await askText(context, title: 'New folder', label: 'Name in $_path', ok: 'Create');
+    if (name == null || name.trim().isEmpty) return;
+    try {
+      await (await _client())?.mkdir(p.posix.join(_path, name.trim()));
+      await _list(_path);
+    } catch (e) {
+      toast('$e', error: true);
+    }
+  }
+
+  Future<void> _goTo() async {
+    final path = await askText(context, title: 'Go to folder', label: 'Path', initial: _path, ok: 'Go');
+    if (path != null && path.trim().isNotEmpty) {
+      final t = path.trim();
+      await _list(t.startsWith('/') ? t : p.posix.join(_home, t));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = _showHidden ? _entries : _entries.where((e) => !e.filename.startsWith('.')).toList();
+    final parent = p.posix.dirname(_path);
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.host.name),
+        actions: [
+          IconButton(tooltip: 'Upload files', icon: const Icon(Icons.upload_file), onPressed: _uploadFiles),
+          if (!isMobile)
+            IconButton(
+              tooltip: 'Upload a folder',
+              icon: const Icon(Icons.drive_folder_upload),
+              onPressed: _uploadFolder,
+            ),
+          PopupMenuButton<String>(
+            onSelected: (v) {
+              switch (v) {
+                case 'mkdir':
+                  _mkdir();
+                case 'goto':
+                  _goTo();
+                case 'home':
+                  _list(_home);
+                case 'hidden':
+                  setState(() => _showHidden = !_showHidden);
+                case 'copy':
+                  Clipboard.setData(ClipboardData(text: _path));
+                  toast('Copied $_path');
+              }
+            },
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'mkdir', child: Text('New folder')),
+              const PopupMenuItem(value: 'goto', child: Text('Go to folder…')),
+              const PopupMenuItem(value: 'home', child: Text('Home folder')),
+              const PopupMenuItem(value: 'copy', child: Text('Copy this path')),
+              CheckedPopupMenuItem(value: 'hidden', checked: _showHidden, child: const Text('Hidden files')),
+            ],
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Material(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: 'Up',
+                  icon: const Icon(Icons.arrow_upward),
+                  onPressed: _path == '/' || _path.isEmpty ? null : () => _list(parent),
+                ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    reverse: true,
+                    child: Text(_path, style: const TextStyle(fontFamily: 'monospace')),
+                  ),
+                ),
+                IconButton(tooltip: 'Refresh', icon: const Icon(Icons.refresh), onPressed: () => _list(_path)),
+              ],
+            ),
+          ),
+          if (_loading) const LinearProgressIndicator(),
+          Expanded(
+            child: _error != null
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(_error!, textAlign: TextAlign.center),
+                          const SizedBox(height: 12),
+                          FilledButton(
+                            onPressed: _entries.isEmpty ? _open : () => _list(_path),
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                : RefreshIndicator(
+                    onRefresh: () => _list(_path),
+                    child: ListView.builder(itemCount: visible.length, itemBuilder: (_, i) => _row(visible[i])),
+                  ),
+          ),
+          const TransfersPanel(),
+        ],
+      ),
+    );
+  }
+
+  Widget _row(SftpName e) {
+    final dir = _isDir(e);
+    final size = e.attr.size;
+    final mtime = e.attr.modifyTime;
+    final when = mtime == null
+        ? ''
+        : DateTime.fromMillisecondsSinceEpoch(mtime * 1000).toLocal().toString().substring(0, 16);
+    return ListTile(
+      dense: true,
+      leading: Icon(
+        dir ? Icons.folder : Icons.insert_drive_file_outlined,
+        color: dir ? Theme.of(context).colorScheme.primary : null,
+      ),
+      title: Text(e.filename, overflow: TextOverflow.ellipsis),
+      subtitle: Text([if (!dir && size != null) humanBytes(size), when].where((s) => s.isNotEmpty).join(' · ')),
+      onTap: dir ? () => _list(p.posix.join(_path, e.filename)) : () => _download(e),
+      trailing: IconButton(
+        tooltip: dir ? 'Download the folder' : 'Download',
+        icon: const Icon(Icons.download),
+        onPressed: () => _download(e),
+      ),
+    );
+  }
+}
+
+class TransfersPanel extends StatelessWidget {
+  const TransfersPanel({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final tr = App.i.transfers;
+    return StreamBuilder<void>(
+      stream: tr.changes,
+      builder: (context, _) {
+        if (tr.list.isEmpty) return const SizedBox.shrink();
+        final scheme = Theme.of(context).colorScheme;
+        return Material(
+          elevation: 3,
+          color: scheme.surfaceContainer,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 220),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    const SizedBox(width: 16),
+                    Expanded(child: Text('Transfers', style: Theme.of(context).textTheme.titleSmall)),
+                    if (tr.list.any((t) => t.state != TransferState.running))
+                      TextButton(onPressed: tr.clearFinished, child: const Text('Clear finished')),
+                  ],
+                ),
+                Flexible(child: ListView(shrinkWrap: true, children: [for (final t in tr.list) _item(context, t)])),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _item(BuildContext context, Transfer t) {
+    final running = t.state == TransferState.running;
+    final status = switch (t.state) {
+      TransferState.running =>
+        t.bytesTotal == 0
+            ? 'Listing…'
+            : '${t.filesDone}/${t.filesTotal} files · ${humanBytes(t.bytesDone)} of ${humanBytes(t.bytesTotal)}',
+      TransferState.done =>
+        'Done · ${t.filesTotal} files, ${humanBytes(t.bytesTotal)}'
+            '${t.filesSkipped > 0 ? ' (${t.filesSkipped} already here)' : ''}',
+      TransferState.failed => 'Failed: ${t.error}',
+      TransferState.cancelled => 'Cancelled',
+    };
+    return ListTile(
+      dense: true,
+      leading: Icon(t.upload ? Icons.upload : Icons.download),
+      title: Text(t.title, overflow: TextOverflow.ellipsis),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(status, maxLines: 2, overflow: TextOverflow.ellipsis),
+          if (running)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: LinearProgressIndicator(value: t.fraction),
+            ),
+        ],
+      ),
+      trailing: running
+          ? IconButton(tooltip: 'Cancel', icon: const Icon(Icons.close), onPressed: t.cancel)
+          : (!t.upload && t.state == TransferState.done)
+          ? IconButton(
+              tooltip: isMobile ? 'Share' : 'Show',
+              icon: Icon(isMobile ? Icons.share : Icons.folder_open),
+              onPressed: () => _reveal(t),
+            )
+          : null,
+    );
+  }
+
+  Future<void> _reveal(Transfer t) async {
+    if (!isMobile) {
+      final target = FileSystemEntity.isDirectorySync(t.localPath) ? t.localPath : p.dirname(t.localPath);
+      await launchUrl(Uri.file(target));
+      return;
+    }
+    final files = FileSystemEntity.isDirectorySync(t.localPath)
+        ? Directory(t.localPath).listSync(recursive: true).whereType<File>().take(100).toList()
+        : [File(t.localPath)];
+    if (files.isEmpty) return;
+    await SharePlus.instance.share(ShareParams(files: [for (final f in files) XFile(f.path)]));
+  }
+}
