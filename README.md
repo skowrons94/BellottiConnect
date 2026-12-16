@@ -45,36 +45,25 @@ closed.
 **Add a computer** with **Add computer**: its address, your user name, and
 the computer it is reached through (e.g. *Bellotti data*). Add buttons for
 its web pages under *Buttons*: the remote port, and the address to open
-(`{port}` is the local port). Edit or delete a computer from its ⋮ menu.
+(`{port}` is the local port). Edit or delete it from its ⋮ menu. It stays on
+this device only.
 
-## When the computers change: the shared host list
+## When the Bellotti computers change
 
-Everyone's app follows one list file, kept on a computer of the network (or
-at a web address). Set it once in ⋮ → *Shared host list…*.
-
-- **To change the list for everyone**: add or edit the computers in your app,
-  then *Shared host list… → Publish this list*. The file gets the computers,
-  their page buttons and the host keys your device trusts, so colleagues are
-  not asked to trust a new computer.
-- **Everyone else** gets the new list the next time they connect to the
-  computer that holds it (at most every ten minutes), or with ⋮ → *Update
-  the host list*.
-- Computers someone added only for themselves stay on their device. A
-  personal user name typed on a device is never replaced or published; tick
-  *Shared account* on a computer whose user name everyone uses (`shades`,
-  `luna`) and it goes into the list.
-
-*Export / Import a host list* still pass a list as a file, without passwords.
+The Bellotti computers are built into the app (`lib/defaults.dart`, their
+host keys in `assets/known_hosts`). To add or change one, edit those two
+files and publish a new release; everyone installs it, and on its first start
+the app updates the built-in computers. Passwords, user names typed for them
+and the computers someone added themselves stay.
 
 ## Security
 
 - Passwords and keys stay on the device, in the system keychain (Keychain,
   Credential Manager, libsecret, Android Keystore).
-- Host keys of the Bellotti computers are built in, and the shared list
-  carries the keys of new computers. Any other computer's key is shown on the
-  first connection and checked on every later one; a changed key stops the
-  connection. Whoever can write the shared list file decides which keys are
-  trusted: keep it where only the group can write.
+- The host keys of the Bellotti computers are built in. Any other
+  computer's key is shown on the first connection and checked on every later
+  one. A changed key stops the connection.
+- Tunnels listen on this device only (127.0.0.1), as `ssh -L` does.
 
 ## Build
 

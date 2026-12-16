@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -11,7 +10,6 @@ import '../ssh.dart';
 import '../store.dart';
 import 'files.dart';
 import 'host_edit.dart';
-import 'shared_list.dart';
 import 'terminal.dart';
 
 class HomeScreen extends StatelessWidget {
@@ -32,12 +30,6 @@ class HomeScreen extends StatelessWidget {
           PopupMenuButton<String>(
             onSelected: (v) => _menu(context, v),
             itemBuilder: (_) => const [
-              PopupMenuItem(value: 'shared', child: Text('Shared host list…')),
-              PopupMenuItem(value: 'update', child: Text('Update the host list')),
-              PopupMenuDivider(),
-              PopupMenuItem(value: 'import', child: Text('Import a host list…')),
-              PopupMenuItem(value: 'export', child: Text('Export the host list…')),
-              PopupMenuDivider(),
               PopupMenuItem(value: 'disconnect', child: Text('Disconnect all')),
               PopupMenuItem(value: 'forget', child: Text('Forget saved passwords')),
             ],
@@ -99,45 +91,6 @@ class HomeScreen extends StatelessWidget {
   Future<void> _menu(BuildContext context, String v) async {
     final app = App.i;
     switch (v) {
-      case 'shared':
-        await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SharedListScreen()));
-      case 'update':
-        if (!app.store.listSource.isSet) {
-          if (!context.mounted) return;
-          await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SharedListScreen()));
-          return;
-        }
-        final host = app.store.byId[app.store.listSource.host];
-        if (host == null || !context.mounted) {
-          await app.updateList();
-        } else {
-          await withHost(context, host, () => app.updateList(), what: 'Reading the list on ${host.name}…');
-        }
-      case 'import':
-        final files = await FilePicker.pickFiles(dialogTitle: 'Host list (.json)');
-        if (files.isEmpty) return;
-        try {
-          final text = await files.first.xFile.readAsString();
-          final n = await app.store.importJson(text);
-          toast('$n computers imported.');
-        } catch (e) {
-          toast('Not a host list: $e', error: true);
-        }
-      case 'export':
-        final text = app.store.exportJson();
-        if (isMobile) {
-          await Clipboard.setData(ClipboardData(text: text));
-          toast('Host list copied (no passwords). Paste it to a colleague.');
-          return;
-        }
-        final dir =
-            await // Desktop only, where it returns a usable path.
-            // ignore: deprecated_member_use
-            FilePicker.getDirectoryPath(dialogTitle: 'Save the host list in…');
-        if (dir == null) return;
-        final f = File('$dir${Platform.pathSeparator}bellotti-hosts.json');
-        await f.writeAsString(text);
-        toast('Saved ${f.path} (no passwords).');
       case 'disconnect':
         await app.tunnels.stopAll();
         app.connections.disconnectAll();
@@ -156,7 +109,10 @@ Future<void> editHost(BuildContext context, Host? h) =>
 
 Future<void> openUrl(String url) async {
   if (url.isEmpty) return;
-  if (!await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication)) {
+  // iOS suspends an app in the background, and its tunnels with it: open
+  // the page inside the app there.
+  final mode = Platform.isIOS ? LaunchMode.inAppBrowserView : LaunchMode.externalApplication;
+  if (!await launchUrl(Uri.parse(url), mode: mode)) {
     toast('Could not open $url', error: true);
   }
 }
@@ -273,11 +229,12 @@ class HostCard extends StatelessWidget {
                   itemBuilder: (_) => [
                     if (!connected) const PopupMenuItem(value: 'connect', child: Text('Connect')),
                     if (connected) const PopupMenuItem(value: 'disconnect', child: Text('Disconnect')),
-                    const PopupMenuItem(value: 'edit', child: Text('Edit')),
+                    PopupMenuItem(value: 'edit', child: Text(h.builtIn ? 'Login' : 'Edit')),
                     const PopupMenuItem(value: 'command', child: Text('Copy ssh command')),
                     const PopupMenuItem(value: 'password', child: Text('Forget password')),
-                    const PopupMenuItem(value: 'hostkey', child: Text('Forget host key')),
-                    const PopupMenuItem(value: 'delete', child: Text('Delete')),
+                    if (!app.store.knownHosts.isBuiltIn(h.id))
+                      const PopupMenuItem(value: 'hostkey', child: Text('Forget host key')),
+                    if (!h.builtIn) const PopupMenuItem(value: 'delete', child: Text('Delete')),
                   ],
                 ),
               ],
@@ -319,7 +276,13 @@ class HostCard extends StatelessWidget {
       case 'edit':
         await editHost(context, h);
       case 'command':
-        final chain = route(h, app.store.byId);
+        final List<Host> chain;
+        try {
+          chain = route(h, app.store.byId);
+        } catch (e) {
+          toast('$e', error: true);
+          return;
+        }
         final jumps = chain.sublist(0, chain.length - 1).map((j) => '${j.username}@${j.hostname}:${j.port}');
         final cmd = [
           'ssh',

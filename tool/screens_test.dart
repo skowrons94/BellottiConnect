@@ -7,8 +7,6 @@ import 'package:bellotti_connect/defaults.dart';
 import 'package:bellotti_connect/main.dart';
 import 'package:bellotti_connect/store.dart';
 import 'package:bellotti_connect/ui/host_edit.dart';
-import 'package:bellotti_connect/ui/shared_list.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -46,16 +44,16 @@ void main() {
 
   testWidgets('home, desktop', (t) => shot(t, const Size(900, 900), const BellottiConnect(), 'home-desktop'));
   testWidgets('home, phone', (t) => shot(t, const Size(390, 844), const BellottiConnect(), 'home-phone'));
-  testWidgets('shared list, phone', (t) async {
+  testWidgets('new computer, phone', (t) async {
     await shot(
       t,
       const Size(390, 844),
       MaterialApp(
         theme: ThemeData(fontFamily: 'Roboto'),
         debugShowCheckedModeBanner: false,
-        home: const SharedListScreen(),
+        home: const HostEditScreen(),
       ),
-      'shared-phone',
+      'new-phone',
     );
   });
   testWidgets('edit, phone', (t) async {

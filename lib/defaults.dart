@@ -1,10 +1,38 @@
-/// The hosts a new installation starts with: the Bellotti (IBF) network.
-/// They count as coming from the shared list, which replaces them once set.
+/// The Bellotti (IBF) computers, built into the app. To add or change one,
+/// edit this list (and assets/known_hosts) and release a new version: every
+/// installation follows it on its next start.
 library;
 
 import 'model.dart';
 
-List<Host> bellottiHosts() => [for (final h in _hosts()) h..shared = true];
+List<Host> bellottiHosts() => [for (final h in _hosts()) h..builtIn = true];
+
+/// Brings [local] (changed in place) in line with the built-in hosts of this
+/// version: they replace the saved ones (a user name typed here stays when
+/// the built-in host has none), built-in hosts no longer shipped go, and the
+/// computers added on this device stay, after the built-in ones.
+/// Returns true when something changed.
+bool syncBuiltIn(List<Host> local, List<Host> shipped) {
+  final before = jsonList(local);
+  final old = {for (final h in local) h.id: h};
+  final ids = {for (final h in shipped) h.id};
+  for (final h in shipped) {
+    final typed = old[h.id]?.username ?? '';
+    if (h.username.isEmpty) h.username = typed;
+  }
+  final own = local.where((h) => !h.builtIn && !ids.contains(h.id)).toList();
+  local
+    ..clear()
+    ..addAll(shipped)
+    ..addAll(own);
+  final present = {for (final h in local) h.id};
+  for (final h in own) {
+    if (h.jump != null && !present.contains(h.jump)) h.jump = null;
+  }
+  return jsonList(local) != before;
+}
+
+String jsonList(List<Host> hosts) => [for (final h in hosts) h.toJson()].toString();
 
 List<Host> _hosts() => [
   Host(
@@ -21,8 +49,8 @@ List<Host> _hosts() => [
     jump: 'bellotti-data',
     group: 'Bellotti',
     forwards: [
-      Forward(label: 'Grafana', remotePort: 3000, localPort: 3000, url: 'http://localhost:{port}/'),
-      Forward(label: 'Graphite', remotePort: 8000, localPort: 8000, url: 'http://localhost:{port}/'),
+      Forward(label: 'Grafana', remotePort: 3000, localPort: 3000, url: 'http://127.0.0.1:{port}/'),
+      Forward(label: 'Graphite', remotePort: 8000, localPort: 8000, url: 'http://127.0.0.1:{port}/'),
     ],
   ),
   Host(
@@ -30,7 +58,6 @@ List<Host> _hosts() => [
     name: 'SHADES control',
     hostname: '192.168.11.200',
     username: 'shades',
-    sharedAccount: true,
     jump: 'bellotti-data',
     group: 'SHADES',
   ),
@@ -39,21 +66,19 @@ List<Host> _hosts() => [
     name: 'SHADES DAQ',
     hostname: '192.168.200.3',
     username: 'shades',
-    sharedAccount: true,
     jump: 'shades-control',
     group: 'SHADES',
     startPath: 'DAQ/EASY/data',
-    forwards: [Forward(label: 'WebDAQ', remotePort: 3001, localPort: 3001, url: 'http://localhost:{port}/')],
+    forwards: [Forward(label: 'WebDAQ', remotePort: 3001, localPort: 3001, url: 'http://127.0.0.1:{port}/')],
   ),
   Host(
     id: 'daq-12c12c',
     name: '12C+12C DAQ',
     hostname: '192.168.100.13',
     username: 'luna',
-    sharedAccount: true,
     jump: 'bellotti-data',
     group: '12C+12C',
-    forwards: [Forward(label: 'WebDAQ', remotePort: 3000, localPort: 3000, url: 'http://localhost:{port}/')],
+    forwards: [Forward(label: 'WebDAQ', remotePort: 3000, localPort: 3000, url: 'http://127.0.0.1:{port}/')],
   ),
   Host(id: 'lngs-linux', name: 'LNGS Linux', hostname: 'linux.lngs.infn.it', jump: 'collector', group: 'LNGS'),
 ];

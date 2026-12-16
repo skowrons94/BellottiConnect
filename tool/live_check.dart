@@ -5,7 +5,6 @@ import 'dart:io';
 
 import 'package:bellotti_connect/defaults.dart';
 import 'package:bellotti_connect/model.dart';
-import 'package:bellotti_connect/shared_list.dart';
 import 'package:bellotti_connect/ssh.dart';
 import 'package:bellotti_connect/transfer.dart';
 
@@ -24,7 +23,7 @@ class KeySecrets implements Secrets {
 
 class NoPrompt implements Prompter {
   @override
-  Future<({String password, bool remember})?> askPassword(Host h, {required bool retry}) async {
+  Future<({String password, bool remember})?> askPassword(Host h, {required bool retry, String? prompt}) async {
     print('password asked for ${h.id}');
     return null;
   }
@@ -65,6 +64,7 @@ Future<void> main(List<String> a) async {
   print('home $home');
   final tr = Transfers();
   final job = tr.download(sftp, '$home/DAQ/EASY/calib', a[2]);
+  print('second tap gives the same transfer: ${identical(job, tr.download(sftp, '$home/DAQ/EASY/calib', a[2]))}');
   while (job.state == TransferState.running) {
     await Future.delayed(const Duration(milliseconds: 200));
   }
@@ -81,18 +81,15 @@ Future<void> main(List<String> a) async {
     await Future.delayed(const Duration(milliseconds: 200));
   }
   print('upload ${up.state} ${up.filesDone}/${up.filesTotal} ${up.error ?? ''}');
+  final up2 = tr.upload(sftp, ['${a[2]}/calib'], '/tmp/bellotti-connect-check');
+  while (up2.state == TransferState.running) {
+    await Future.delayed(const Duration(milliseconds: 200));
+  }
+  print('upload over the old copy ${up2.state} ${up2.filesDone}/${up2.filesTotal} ${up2.error ?? ''}');
+  print('left-over temporary files here: ${Directory(a[2]).listSync(recursive: true).where((e) => e.path.endsWith('.part')).length}');
   print(
-    String.fromCharCodes(await daq.run('ls -R /tmp/bellotti-connect-check | head; rm -rf /tmp/bellotti-connect-check')),
+    String.fromCharCodes(await daq.run('ls -laR /tmp/bellotti-connect-check | head -12; rm -rf /tmp/bellotti-connect-check')),
   );
-  final src = ListSource(host: 'shades-daq', path: '/tmp/bellotti-connect-list.json');
-  final hostList = hosts.values.toList();
-  await publishList(src, c, hosts, await buildList(hostList, known));
-  final back = parseList(await fetchList(src, c, hosts));
-  print(
-    'list round trip: ${back.length} hosts, bellotti-data user "${back.first.username}", '
-    'shades-daq keys ${back.firstWhere((x) => x.id == 'shades-daq').hostKeys.length}',
-  );
-  await daq.run('rm -f /tmp/bellotti-connect-list.json');
   await tunnels.stopAll();
   c.disconnect('bellotti-data');
   print('after disconnect: ${hosts.keys.where(c.isConnected).toList()}');

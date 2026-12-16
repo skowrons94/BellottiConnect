@@ -25,7 +25,9 @@ abstract class Secrets {
 /// Questions only the person can answer.
 abstract class Prompter {
   /// The password for [host]; null cancels. [retry] after a refused one.
-  Future<({String password, bool remember})?> askPassword(Host host, {required bool retry});
+  /// [prompt]: the server's own question (e.g. a one-time code), which is
+  /// never remembered.
+  Future<({String password, bool remember})?> askPassword(Host host, {required bool retry, String? prompt});
 
   /// A host seen for the first time: trust this key?
   Future<bool> trustNewHostKey(Host host, String type, String fingerprint);
@@ -43,31 +45,19 @@ class ConnectError implements Exception {
 /// host id (like HostKeyAlias), so two networks with the same private
 /// addresses never mix up.
 class KnownHosts {
-  KnownHosts(this.file, {this.builtIn = '', this.fromList});
+  KnownHosts(this.file, {this.builtIn = ''});
   final File file;
 
-  /// Keys shipped with the app (the Bellotti hosts).
+  /// Keys shipped with the app (the Bellotti hosts); they cannot be forgotten.
   final String builtIn;
 
-  /// Keys the host list carries, as known_hosts lines.
-  final String Function()? fromList;
-
-  Future<String> _text() async {
+  Future<SSHKnownHosts> load() async {
     final own = await file.exists() ? await file.readAsString() : '';
-    return '$builtIn\n${fromList?.call() ?? ''}\n$own';
+    return SSHKnownHosts.parse('$builtIn\n$own');
   }
 
-  Future<SSHKnownHosts> load() async => SSHKnownHosts.parse(await _text());
-
-  /// The keys trusted for [alias], as "type base64", to pass on in a list.
-  Future<List<String>> keysOf(String alias) async {
-    final keys = <String>{};
-    for (final line in (await _text()).split('\n')) {
-      final f = line.trim().split(RegExp(r'\s+'));
-      if (f.length >= 3 && f[0].split(',').contains(alias)) keys.add('${f[1]} ${f[2]}');
-    }
-    return keys.toList();
-  }
+  bool isBuiltIn(String alias) =>
+      builtIn.split('\n').any((l) => l.trim().split(RegExp(r'\s+')).first.split(',').contains(alias));
 
   Future<void> add(String alias, Uint8List key) async {
     await file.parent.create(recursive: true);
@@ -100,6 +90,7 @@ class Connections {
 
   final _clients = <String, SSHClient>{};
   final _pending = <String, Future<SSHClient>>{};
+  final _sftp = Expando<Future<SftpClient>>();
   final _changes = StreamController<void>.broadcast();
 
   /// Fires whenever a connection opens or closes.
@@ -115,6 +106,13 @@ class Connections {
       via = await _one(h, via);
     }
     return via!;
+  }
+
+  /// One SFTP session per connection, shared by the file browser and the
+  /// transfers (each session is a channel; servers allow about ten).
+  Future<SftpClient> sftp(Host target) async {
+    final c = await client(target);
+    return _sftp[c] ??= c.sftp();
   }
 
   Future<SSHClient> _one(Host h, SSHClient? via) {
@@ -147,7 +145,13 @@ class Connections {
       throw ConnectError('Cannot reach ${h.name} (${h.hostname}) from the host before it: $e');
     }
 
-    final known = await knownHosts.load();
+    final SSHKnownHosts known;
+    try {
+      known = await knownHosts.load();
+    } catch (e) {
+      socket.destroy();
+      throw ConnectError('The trusted host keys cannot be read: $e');
+    }
     final identities = <SSHKeyPair>[];
     final pem = await secrets.privateKey(h.id);
     if (pem != null && pem.trim().isNotEmpty) {
@@ -161,14 +165,23 @@ class Connections {
 
     String? hostKeyProblem;
     var tries = 0;
+    var cancelled = false;
+    var usedStored = false;
     String? toRemember;
     final stored = await secrets.password(h.id);
 
     Future<String?> nextPassword() async {
+      if (cancelled) return null;
       tries++;
-      if (tries == 1 && stored != null && stored.isNotEmpty) return stored;
+      if (tries == 1 && stored != null && stored.isNotEmpty) {
+        usedStored = true;
+        return stored;
+      }
       final answer = await prompter.askPassword(h, retry: tries > 1);
-      if (answer == null) return null;
+      if (answer == null) {
+        cancelled = true;
+        return null;
+      }
       toRemember = answer.remember ? answer.password : null;
       return answer.password;
     }
@@ -185,9 +198,8 @@ class Connections {
           case SSHKnownHostStatus.changed:
           case SSHKnownHostStatus.revoked:
             hostKeyProblem =
-                '${h.name}: its host key has CHANGED. This happens after a reinstall, '
-                'or if someone is intercepting the connection. Ask the network admin; if it is '
-                'expected, use "Forget host key" in the host\'s menu.';
+                '${h.name}: its host key has CHANGED. This happens after a reinstall, or if someone '
+                'is intercepting the connection. Do not log in; ask the network admin.';
             return false;
           case SSHKnownHostStatus.unknown:
             final fp = utf8.decode(fingerprint, allowMalformed: true);
@@ -204,13 +216,16 @@ class Connections {
         if (request.prompts.isEmpty) return [];
         final answers = <String>[];
         for (final p in request.prompts) {
-          if (p.promptText.toLowerCase().contains('password') || !p.echo) {
-            final pw = await nextPassword();
-            if (pw == null) return null;
-            answers.add(pw);
-          } else {
-            answers.add(h.username);
+          String? a;
+          if (p.promptText.toLowerCase().contains('password')) {
+            a = await nextPassword();
+          } else if (!cancelled) {
+            // Another question (a one-time code): asked as it is, never saved.
+            a = (await prompter.askPassword(h, retry: false, prompt: p.promptText.trim()))?.password;
+            if (a == null) cancelled = true;
           }
+          if (a == null) return null;
+          answers.add(a);
         }
         return answers;
       },
@@ -225,6 +240,8 @@ class Connections {
       client.close();
       if (hostKeyProblem != null) throw ConnectError(hostKeyProblem!);
       if (e is SSHAuthError) {
+        if (usedStored && (tries > 1 || !cancelled)) await secrets.setPassword(h.id, null); // refused
+        if (cancelled) throw ConnectError('${h.name}: login cancelled.');
         throw ConnectError('${h.name}: login refused for ${h.username}. Check the user name and password.');
       }
       if (e is TimeoutException) throw ConnectError('${h.name}: the login took too long.');
@@ -282,6 +299,7 @@ class Tunnels {
   Tunnels(this.connections);
   final Connections connections;
   final _open = <String, Tunnel>{};
+  final _starting = <String, Future<Tunnel>>{};
   final _changes = StreamController<void>.broadcast();
   Stream<void> get changes => _changes.stream;
 
@@ -289,9 +307,17 @@ class Tunnels {
   Tunnel? find(Host h, Forward f) => _open[key(h, f)];
   List<Tunnel> get all => _open.values.toList();
 
-  Future<Tunnel> start(Host host, Forward f) async {
+  /// A second tap while it starts gets the same tunnel.
+  Future<Tunnel> start(Host host, Forward f) {
     final existing = find(host, f);
-    if (existing != null) return existing;
+    if (existing != null) return Future.value(existing);
+    final k = key(host, f);
+    return _starting[k] ??= _start(host, f).whenComplete(() {
+      _starting.remove(k);
+    });
+  }
+
+  Future<Tunnel> _start(Host host, Forward f) async {
     final client = await connections.client(host);
     SSHPortForward pf;
     String? note;

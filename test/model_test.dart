@@ -51,4 +51,12 @@ void main() {
     expect(slug('12C+12C DAQ'), '12c-12c-daq');
     expect(slug('  '), 'host');
   });
+
+  test('remote names that Windows forbids become valid there, others stay', () {
+    expect(localName('run_12:00.dat', windows: true), 'run_12_00.dat');
+    expect(localName(r'a\..\b', windows: true), 'a_.._b');
+    expect(localName('end. ', windows: true), 'end_');
+    expect(localName('..', windows: true), '_');
+    expect(localName('run_12:00.dat', windows: false), 'run_12:00.dat');
+  });
 }

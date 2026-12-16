@@ -1,0 +1,56 @@
+import 'dart:io';
+
+import 'package:bellotti_connect/defaults.dart';
+import 'package:bellotti_connect/model.dart';
+import 'package:bellotti_connect/ssh.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+Host h(String id, {String user = '', bool builtIn = true, String? jump, String host = 'x'}) =>
+    Host(id: id, name: id, hostname: host, username: user, builtIn: builtIn, jump: jump);
+
+void main() {
+  test('a new version adds, changes and removes built-in hosts and keeps the ones added here', () {
+    final local = [h('a'), h('b'), h('mine', builtIn: false)];
+    final changed = syncBuiltIn(local, [h('a', host: 'new-address'), h('c')]);
+    expect(changed, isTrue);
+    expect(local.map((x) => x.id), ['a', 'c', 'mine']);
+    expect(local.first.hostname, 'new-address');
+  });
+
+  test('a personal user name typed here stays; a built-in one (shades, luna) wins', () {
+    final local = [h('gate', user: 'alice'), h('daq', user: 'old')];
+    syncBuiltIn(local, [h('gate'), h('daq', user: 'luna')]);
+    expect(local[0].username, 'alice');
+    expect(local[1].username, 'luna');
+  });
+
+  test('edits of a built-in host are reset to the shipped definition', () {
+    final local = [h('gate', host: 'edited')];
+    syncBuiltIn(local, [h('gate', host: 'shipped')]);
+    expect(local.single.hostname, 'shipped');
+  });
+
+  test('a host reached through a built-in host that is gone is reached directly, not lost', () {
+    final local = [h('gate'), h('daq', jump: 'gate', builtIn: false)];
+    syncBuiltIn(local, []);
+    expect(local.single.id, 'daq');
+    expect(local.single.jump, isNull);
+  });
+
+  test('the same version changes nothing; a first start gets every Bellotti host', () {
+    final local = bellottiHosts();
+    expect(syncBuiltIn(local, bellottiHosts()), isFalse);
+    final empty = <Host>[];
+    expect(syncBuiltIn(empty, bellottiHosts()), isTrue);
+    expect(empty.length, bellottiHosts().length);
+  });
+
+  test('every built-in host that skips the first-connection question has its key shipped', () {
+    final keys = File('assets/known_hosts').readAsStringSync();
+    final known = KnownHosts(File('${Directory.systemTemp.createTempSync('bc').path}/kh'), builtIn: keys);
+    for (final id in ['bellotti-data', 'shades-control', 'shades-daq', 'daq-12c12c']) {
+      expect(known.isBuiltIn(id), isTrue, reason: id);
+    }
+    expect(known.isBuiltIn('lngs-linux'), isFalse);
+  });
+}

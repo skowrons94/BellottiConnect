@@ -14,11 +14,12 @@ import 'package:path_provider/path_provider.dart';
 
 import 'defaults.dart';
 import 'model.dart';
-import 'shared_list.dart';
 import 'ssh.dart';
 
 class KeychainSecrets implements Secrets {
-  static const _s = FlutterSecureStorage();
+  // macOS: the classic keychain. The data-protection one needs a signed
+  // keychain-access-groups entitlement, without which every write fails.
+  static const _s = FlutterSecureStorage(mOptions: MacOsOptions(usesDataProtectionKeychain: false));
 
   @override
   Future<String?> password(String id) => _read('pass:$id');
@@ -38,10 +39,12 @@ class KeychainSecrets implements Secrets {
   }
 
   Future<void> forgetAllPasswords() async {
-    final all = await _s.readAll();
-    for (final k in all.keys.where((k) => k.startsWith('pass:'))) {
-      await _s.delete(key: k);
-    }
+    try {
+      final all = await _s.readAll();
+      for (final k in all.keys.where((k) => k.startsWith('pass:'))) {
+        await _s.delete(key: k);
+      }
+    } catch (_) {}
   }
 
   Future<String?> _read(String k) async {
@@ -80,26 +83,7 @@ class AppStore {
   Map<String, Host> get byId => {for (final h in hosts) h.id: h};
   File get _hostsFile => File(p.join(dir.path, 'hosts.json'));
   File get _prefsFile => File(p.join(dir.path, 'prefs.json'));
-  late final knownHosts = KnownHosts(
-    File(p.join(dir.path, 'known_hosts')),
-    builtIn: builtInKeys,
-    fromList: () => [
-      for (final h in hosts)
-        for (final k in h.hostKeys) '${h.id} $k',
-    ].join('\n'),
-  );
-
-  ListSource get listSource => ListSource.fromJson(prefs['sharedList']);
-  Future<void> setListSource(ListSource s) => setPref('sharedList', s.toJson());
-  DateTime? get listUpdated => DateTime.tryParse('${prefs['listUpdated'] ?? ''}');
-
-  /// Follow the shared list [text]; see mergeShared.
-  Future<MergeResult> applyShared(String text) async {
-    final r = mergeShared(hosts, parseList(text));
-    await save();
-    await setPref('listUpdated', DateTime.now().toIso8601String());
-    return r;
-  }
+  late final knownHosts = KnownHosts(File(p.join(dir.path, 'known_hosts')), builtIn: builtInKeys);
 
   static Future<AppStore> open() async {
     final dir = await getApplicationSupportDirectory();
@@ -115,8 +99,13 @@ class AppStore {
       final j = jsonDecode(await _hostsFile.readAsString()) as Map<String, dynamic>;
       hosts = [for (final h in j['hosts'] as List) Host.fromJson(Map<String, dynamic>.from(h as Map))];
     } catch (_) {
-      hosts = bellottiHosts();
+      hosts = [];
+      // Damaged: kept aside, so the computers added here can be recovered.
+      if (await _hostsFile.exists()) {
+        await _hostsFile.rename('${_hostsFile.path}.damaged-${DateTime.now().millisecondsSinceEpoch}');
+      }
     }
+    if (syncBuiltIn(hosts, bellottiHosts())) await save();
     try {
       prefs = jsonDecode(await _prefsFile.readAsString()) as Map<String, dynamic>;
     } catch (_) {
@@ -124,14 +113,17 @@ class AppStore {
     }
   }
 
-  Future<void> save() async {
+  Future<void> _saving = Future.value();
+
+  /// Writes the list (one save at a time; each writes the latest list).
+  Future<void> save() => _saving = _saving.then((_) async {
     final tmp = File('${_hostsFile.path}.tmp');
     await tmp.writeAsString(
       const JsonEncoder.withIndent('  ').convert({'version': 1, 'hosts': hosts.map((h) => h.toJson()).toList()}),
     );
     await tmp.rename(_hostsFile.path);
     _changes.add(null);
-  }
+  });
 
   Future<void> setPref(String key, Object? value) async {
     prefs[key] = value;
@@ -157,38 +149,17 @@ class AppStore {
     await save();
   }
 
+  /// An id for a computer added here. "my-" keeps it apart from the ids of
+  /// built-in computers, present and future (so their saved passwords and
+  /// keys are never offered to a different computer).
   String freeId(String name) {
-    final base = slug(name);
+    final base = 'my-${slug(name)}';
     var id = base;
     var n = 2;
     while (hosts.any((h) => h.id == id)) {
       id = '$base-${n++}';
     }
     return id;
-  }
-
-  /// The host list without any secret, to give to a colleague.
-  String exportJson() =>
-      const JsonEncoder.withIndent('  ').convert({'version': 1, 'hosts': hosts.map((h) => h.toJson()).toList()});
-
-  /// Adds hosts from an exported list; hosts with the same id are replaced
-  /// (the user names already typed here are kept when the file has none).
-  Future<int> importJson(String text) async {
-    final j = jsonDecode(text) as Map<String, dynamic>;
-    final incoming = [for (final h in j['hosts'] as List) Host.fromJson(Map<String, dynamic>.from(h as Map))];
-    for (final h in incoming) {
-      h.shared = false;
-      final old = byId[h.id];
-      if (old != null && h.username.isEmpty) h.username = old.username;
-      final i = hosts.indexWhere((x) => x.id == h.id);
-      if (i < 0) {
-        hosts.add(h);
-      } else {
-        hosts[i] = h;
-      }
-    }
-    await save();
-    return incoming.length;
   }
 
   /// Where downloads go when the platform has no folder picker worth using.

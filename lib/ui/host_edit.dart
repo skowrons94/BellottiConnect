@@ -2,6 +2,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
+import '../defaults.dart';
 import '../model.dart';
 
 class HostEditScreen extends StatefulWidget {
@@ -38,7 +39,10 @@ class _HostEditScreenState extends State<HostEditScreen> {
   late String? _jump = _h.jump;
   late final List<_ForwardRow> _forwards = _h.forwards.map(_ForwardRow.new).toList();
   bool _hasPassword = false, _hasKey = false;
-  late bool _sharedAccount = _h.sharedAccount;
+
+  /// Built into the app: only the login can be changed here.
+  late final bool _locked = _h.builtIn;
+  late final bool _fixedUser = _locked && bellottiHosts().any((x) => x.id == _h.id && x.username.isNotEmpty);
 
   @override
   void initState() {
@@ -56,7 +60,7 @@ class _HostEditScreenState extends State<HostEditScreen> {
     if (_jump != null && !others.any((x) => x.id == _jump)) _jump = null;
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.host == null ? 'New computer' : 'Edit ${widget.host!.name}'),
+        title: Text(widget.host == null ? 'New computer' : widget.host!.name),
         actions: [TextButton(onPressed: _save, child: const Text('Save'))],
       ),
       body: Form(
@@ -64,48 +68,42 @@ class _HostEditScreenState extends State<HostEditScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            if (_h.shared && App.i.store.listSource.isSet)
+            if (_locked) ...[
+              Text(
+                '${_fixedUser ? '${_h.username}@' : ''}${_h.hostname}${_h.jump == null ? '' : ' · via ${App.i.store.byId[_h.jump]?.name ?? _h.jump}'}',
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 4),
+              Text('Built into the app; new versions update it.', style: Theme.of(context).textTheme.bodySmall),
+              const SizedBox(height: 16),
+              if (!_fixedUser) _field(_user, 'User name'),
+            ] else ...[
+              _field(_name, 'Name', required: true),
+              _field(_hostname, 'Address (name or IP)', required: true),
+              Row(
+                children: [
+                  Expanded(child: _field(_user, 'User name')),
+                  const SizedBox(width: 12),
+                  SizedBox(width: 100, child: _field(_port, 'Port', number: true, required: true)),
+                ],
+              ),
               Padding(
-                padding: const EdgeInsets.only(bottom: 16),
-                child: Text(
-                  'From the shared list: an update of the list replaces your changes (except your user name). '
-                  'To change it for everyone, edit it and publish the list.',
-                  style: Theme.of(context).textTheme.bodySmall,
+                padding: const EdgeInsets.only(bottom: 12),
+                child: DropdownButtonFormField<String?>(
+                  initialValue: _jump,
+                  decoration: const InputDecoration(labelText: 'Reached through', border: OutlineInputBorder()),
+                  items: [
+                    const DropdownMenuItem(value: null, child: Text('Directly')),
+                    for (final o in others) DropdownMenuItem(value: o.id, child: Text(o.name)),
+                  ],
+                  onChanged: (v) => setState(() => _jump = v),
                 ),
               ),
-            _field(_name, 'Name', required: true),
-            _field(_hostname, 'Address (name or IP)', required: true),
-            Row(
-              children: [
-                Expanded(child: _field(_user, 'User name')),
-                const SizedBox(width: 12),
-                SizedBox(width: 100, child: _field(_port, 'Port', number: true, required: true)),
-              ],
-            ),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              value: _sharedAccount,
-              onChanged: (v) => setState(() => _sharedAccount = v ?? false),
-              title: const Text('Shared account (everyone logs in with this user name)'),
-              controlAffinity: ListTileControlAffinity.leading,
-            ),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: DropdownButtonFormField<String?>(
-                initialValue: _jump,
-                decoration: const InputDecoration(labelText: 'Reached through', border: OutlineInputBorder()),
-                items: [
-                  const DropdownMenuItem(value: null, child: Text('Directly')),
-                  for (final o in others) DropdownMenuItem(value: o.id, child: Text(o.name)),
-                ],
-                onChanged: (v) => setState(() => _jump = v),
-              ),
-            ),
-            _field(_group, 'Group'),
-            _field(_start, 'Folder the file browser opens (empty: home)'),
-            _field(_notes, 'Notes'),
-            const Divider(height: 32),
+              _field(_group, 'Group'),
+              _field(_start, 'Folder the file browser opens (empty: home)'),
+              _field(_notes, 'Notes'),
+              const Divider(height: 32),
+            ],
             Text('Login', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
             TextField(
@@ -155,22 +153,24 @@ class _HostEditScreenState extends State<HostEditScreen> {
                   child: const Text('Remove the saved key'),
                 ),
               ),
-            const Divider(height: 32),
-            Row(
-              children: [
-                Expanded(child: Text('Buttons (port forwards)', style: Theme.of(context).textTheme.titleMedium)),
-                TextButton.icon(
-                  icon: const Icon(Icons.add),
-                  label: const Text('Add'),
-                  onPressed: () => setState(
-                    () => _forwards.add(
-                      _ForwardRow(Forward(label: 'Web', remotePort: 80, url: 'http://localhost:{port}/')),
+            if (!_locked) ...[
+              const Divider(height: 32),
+              Row(
+                children: [
+                  Expanded(child: Text('Buttons (port forwards)', style: Theme.of(context).textTheme.titleMedium)),
+                  TextButton.icon(
+                    icon: const Icon(Icons.add),
+                    label: const Text('Add'),
+                    onPressed: () => setState(
+                      () => _forwards.add(
+                        _ForwardRow(Forward(label: 'Web', remotePort: 80, url: 'http://127.0.0.1:{port}/')),
+                      ),
                     ),
                   ),
-                ),
-              ],
-            ),
-            for (final f in _forwards) _forwardCard(f),
+                ],
+              ),
+              for (final f in _forwards) _forwardCard(f),
+            ],
           ],
         ),
       ),
@@ -245,9 +245,7 @@ class _HostEditScreenState extends State<HostEditScreen> {
       group: _group.text.trim(),
       notes: _notes.text.trim(),
       startPath: _start.text.trim(),
-      shared: _h.shared,
-      sharedAccount: _sharedAccount,
-      hostKeys: _h.hostKeys,
+      builtIn: _h.builtIn,
       forwards: [
         for (final f in _forwards)
           Forward(

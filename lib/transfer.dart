@@ -1,7 +1,9 @@
 /// File and folder copies over SFTP, with progress. Pure Dart.
 ///
-/// A folder download skips files that are already here with the same size,
-/// so downloading a run folder again only fetches what is new.
+/// A download skips files that are already here with the same size and
+/// not older, so downloading a run folder again only fetches what is new. Files
+/// are written under a temporary name and renamed when complete, on both
+/// sides, so a cut transfer never leaves half a file under the real name.
 library;
 
 import 'dart:async';
@@ -55,18 +57,25 @@ class Transfers {
   }
 
   /// Copy [remote] (a file or a folder) into the local folder [intoDir].
+  /// The same copy already running is returned, not started twice.
   Transfer download(SftpClient sftp, String remote, String intoDir) {
-    final t = Transfer(p.posix.basename(remote), upload: false)..localPath = p.join(intoDir, p.posix.basename(remote));
+    final target = p.join(intoDir, localName(p.posix.basename(remote)));
+    for (final r in list) {
+      if (!r.upload && r.state == TransferState.running && r.localPath == target) return r;
+    }
+    final t = Transfer(p.posix.basename(remote), upload: false)..localPath = target;
     list.insert(0, t);
     _run(t, () async {
-      final plan = <(String, String, int)>[];
-      await _planDownload(sftp, remote, p.join(intoDir, p.posix.basename(remote)), plan, t);
+      final plan = <(String, String, int, int?)>[];
+      await _planDownload(sftp, remote, target, plan, t);
       t.filesTotal = plan.length;
       t.bytesTotal = plan.fold(0, (s, e) => s + e.$3);
-      for (final (src, dst, size) in plan) {
+      for (final (src, dst, size, mtime) in plan) {
         if (t._cancel) return;
         final f = File(dst);
-        if (await f.exists() && await f.length() == size) {
+        if (await f.exists() &&
+            await f.length() == size &&
+            (mtime == null || _notOlder(await f.lastModified(), mtime))) {
           t.filesSkipped++;
           t.filesDone++;
           t.bytesDone += size;
@@ -75,9 +84,9 @@ class Transfers {
         }
         t.current = src;
         await f.parent.create(recursive: true);
-        final part = File('$dst.part');
-        final sink = part.openWrite();
         final file = await sftp.open(src);
+        final part = File(_temp(dst));
+        final sink = part.openWrite();
         final base = t.bytesDone;
         try {
           await for (final chunk in file.read(
@@ -99,6 +108,11 @@ class Transfers {
         }
         if (await f.exists()) await f.delete();
         await part.rename(dst);
+        if (mtime != null) {
+          try {
+            await f.setLastModified(DateTime.fromMillisecondsSinceEpoch(mtime * 1000));
+          } catch (_) {}
+        }
         t.bytesDone = base + size;
         t.filesDone++;
         _tick();
@@ -111,12 +125,12 @@ class Transfers {
     SftpClient sftp,
     String remote,
     String local,
-    List<(String, String, int)> plan,
+    List<(String, String, int, int?)> plan,
     Transfer t,
   ) async {
     final attrs = await sftp.stat(remote);
     if (!attrs.isDirectory) {
-      plan.add((remote, local, attrs.size ?? 0));
+      plan.add((remote, local, attrs.size ?? 0, attrs.modifyTime));
       return;
     }
     t.current = remote;
@@ -125,17 +139,17 @@ class Transfers {
       if (t._cancel) return;
       if (e.filename == '.' || e.filename == '..') continue;
       final src = p.posix.join(remote, e.filename);
-      final dst = p.join(local, e.filename);
+      final dst = p.join(local, localName(e.filename));
       if (e.attr.isDirectory) {
         await _planDownload(sftp, src, dst, plan, t);
       } else if (e.attr.isSymbolicLink) {
         try {
           final target = await sftp.stat(src);
           if (target.isDirectory) continue; // a link to a folder: not followed
-          plan.add((src, dst, target.size ?? 0));
+          plan.add((src, dst, target.size ?? 0, target.modifyTime));
         } catch (_) {}
       } else {
-        plan.add((src, dst, e.attr.size ?? 0));
+        plan.add((src, dst, e.attr.size ?? 0, e.attr.modifyTime));
       }
     }
     await Directory(local).create(recursive: true);
@@ -159,8 +173,9 @@ class Transfers {
         final dir = p.posix.dirname(dst);
         if (made.add(dir)) await _mkdirs(sftp, dir);
         t.current = src;
+        final tmp = _temp(dst);
         final file = await sftp.open(
-          dst,
+          tmp,
           mode: SftpFileOpenMode.create | SftpFileOpenMode.truncate | SftpFileOpenMode.write,
         );
         final base = t.bytesDone;
@@ -181,6 +196,11 @@ class Transfers {
         } finally {
           await file.close();
         }
+        if (t._cancel) {
+          await sftp.remove(tmp);
+          return;
+        }
+        await sftp.rename(tmp, dst); // replaces an older copy (posix-rename)
         t.bytesDone = base + size;
         t.filesDone++;
         _tick();
@@ -216,6 +236,12 @@ class Transfers {
     }
   }
 
+  static String _temp(String path) => '$path.${DateTime.now().microsecondsSinceEpoch}.part';
+
+  /// The copy here is not older than the remote file (whole seconds; a copy
+  /// whose time could not be set has its download time, which is later).
+  static bool _notOlder(DateTime local, int remoteSeconds) => local.millisecondsSinceEpoch ~/ 1000 >= remoteSeconds - 1;
+
   void _run(Transfer t, Future<void> Function() body) {
     _tick(force: true);
     body()
@@ -244,4 +270,14 @@ String humanBytes(num n) {
     i++;
   }
   return i == 0 ? '${v.toInt()} B' : '${v.toStringAsFixed(v < 10 ? 1 : 0)} ${units[i]}';
+}
+
+/// A remote name that is valid here: on Windows, characters it forbids
+/// become "_" (a ":" would otherwise write into a hidden stream of another
+/// file, and a "\\" would make folders), as do trailing dots and spaces.
+String localName(String name, {bool? windows}) {
+  if (!(windows ?? Platform.isWindows)) return name;
+  var n = name.replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_');
+  n = n.replaceAll(RegExp(r'[. ]+$'), '_');
+  return n.isEmpty || n == '..' ? '_' : n;
 }

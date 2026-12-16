@@ -27,7 +27,6 @@ class FilesScreen extends StatefulWidget {
 }
 
 class _FilesScreenState extends State<FilesScreen> {
-  SftpClient? _sftp;
   String _path = '';
   String _home = '';
   List<SftpName> _entries = [];
@@ -41,14 +40,16 @@ class _FilesScreenState extends State<FilesScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _open());
   }
 
+  /// The connection's SFTP session (a new one after a reconnect).
   Future<SftpClient?> _client() async {
-    if (_sftp != null && App.i.connections.isConnected(widget.host.id)) return _sftp;
-    final c = await withHost(context, widget.host, () async => (await App.i.connections.client(widget.host)).sftp());
-    _sftp = c;
-    return c;
+    final conns = App.i.connections;
+    if (conns.isConnected(widget.host.id)) return conns.sftp(widget.host);
+    if (!mounted) return null;
+    return withHost(context, widget.host, () => conns.sftp(widget.host));
   }
 
   Future<void> _open() async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -81,6 +82,7 @@ class _FilesScreenState extends State<FilesScreen> {
   }
 
   Future<void> _list(String path) async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -96,14 +98,15 @@ class _FilesScreenState extends State<FilesScreen> {
           if ((await sftp.stat(p.posix.join(path, e.filename))).isDirectory) linkDirs.add(e.filename);
         } catch (_) {}
       }
-      _linkDirs = linkDirs;
       all.sort((a, b) {
-        final da = _isDir(a), db = _isDir(b);
+        bool isDir(SftpName e) => e.attr.isDirectory || linkDirs.contains(e.filename);
+        final da = isDir(a), db = isDir(b);
         if (da != db) return da ? -1 : 1;
         return a.filename.toLowerCase().compareTo(b.filename.toLowerCase());
       });
       if (!mounted) return;
       setState(() {
+        _linkDirs = linkDirs;
         _path = path;
         _entries = all;
         _loading = false;

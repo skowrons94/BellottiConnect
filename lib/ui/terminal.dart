@@ -38,6 +38,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
         pty: SSHPtyConfig(width: terminal.viewWidth, height: terminal.viewHeight),
       );
     });
+    if (!mounted) {
+      session?.close(); // the screen was left while connecting
+      return;
+    }
     if (session == null) {
       terminal.write('Not connected.\r\n');
       if (mounted) setState(() => _ended = true);
