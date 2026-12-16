@@ -48,6 +48,20 @@ its web pages under *Buttons*: the remote port, and the address to open
 (`{port}` is the local port). Edit or delete it from its ⋮ menu. It stays on
 this device only.
 
+**On a computer**, the app has an icon in the menu bar (macOS) or the
+taskbar tray (Windows, Linux). Its menu opens every computer's pages, files
+and terminal, and lists the running tunnels. Closing the window while
+something is connected only hides it, so tunnels keep running; *Quit* in that
+menu ends everything. (GNOME shows tray icons only with the AppIndicator
+extension, which Ubuntu has.)
+
+**On a phone**, long-press the app icon for the first four pages (e.g.
+*WebDAQ · SHADES DAQ*). On Android there is also a home screen widget with up
+to six (⋮ → *Add a widget to the home screen*). A tap opens the app and the
+page.
+
+**Light or dark**: as the system, or chosen in ⋮.
+
 ## When the Bellotti computers change
 
 The Bellotti computers are built into the app (`lib/defaults.dart`, their
@@ -67,6 +81,8 @@ and the computers someone added themselves stay.
 
 ## Build
 
-Flutter 3.50 (`flutter pub get`, `flutter run`). Each push to `main` builds
+Flutter 3.50 (`flutter pub get`, `flutter run`). Linux builds and tests
+need clang, GTK 3, X11 and Xi development files (the tray plug-in builds
+native code). Each push to `main` builds
 all five platforms in GitHub Actions; a tag `v*` publishes them as a release.
 `tool/live_check.dart` tests the SSH layer against the real hosts.

@@ -98,12 +98,14 @@ class AppStore {
     try {
       final j = jsonDecode(await _hostsFile.readAsString()) as Map<String, dynamic>;
       hosts = [for (final h in j['hosts'] as List) Host.fromJson(Map<String, dynamic>.from(h as Map))];
+    } on FileSystemException {
+      hosts = []; // none yet (a first start)
     } catch (_) {
       hosts = [];
       // Damaged: kept aside, so the computers added here can be recovered.
-      if (await _hostsFile.exists()) {
+      try {
         await _hostsFile.rename('${_hostsFile.path}.damaged-${DateTime.now().millisecondsSinceEpoch}');
-      }
+      } catch (_) {}
     }
     if (syncBuiltIn(hosts, bellottiHosts())) await save();
     try {
@@ -116,7 +118,7 @@ class AppStore {
   Future<void> _saving = Future.value();
 
   /// Writes the list (one save at a time; each writes the latest list).
-  Future<void> save() => _saving = _saving.then((_) async {
+  Future<void> save() => _saving = _saving.catchError((_) {}).then((_) async {
     final tmp = File('${_hostsFile.path}.tmp');
     await tmp.writeAsString(
       const JsonEncoder.withIndent('  ').convert({'version': 1, 'hosts': hosts.map((h) => h.toJson()).toList()}),
@@ -140,12 +142,12 @@ class AppStore {
     await save();
   }
 
+  /// A computer reached through [h] keeps its jump, so connecting to it says
+  /// that the jump is gone instead of trying its private address directly.
   Future<void> remove(Host h) async {
     hosts.removeWhere((x) => x.id == h.id);
-    for (final x in hosts) {
-      if (x.jump == h.id) x.jump = null;
-    }
     await secrets.forgetHost(h.id);
+    await knownHosts.forget(h.id); // the same name added again is a new computer
     await save();
   }
 

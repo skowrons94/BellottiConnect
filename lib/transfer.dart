@@ -27,8 +27,9 @@ class Transfer {
   int filesSkipped = 0;
   String current = '';
 
-  /// Download: the file or folder made here.
+  /// Download: the file or folder made here, and the one it copies.
   String localPath = '';
+  String remote = '';
   String? error;
   final DateTime started = DateTime.now();
   bool _cancel = false;
@@ -61,13 +62,16 @@ class Transfers {
   Transfer download(SftpClient sftp, String remote, String intoDir) {
     final target = p.join(intoDir, localName(p.posix.basename(remote)));
     for (final r in list) {
-      if (!r.upload && r.state == TransferState.running && r.localPath == target) return r;
+      if (!r.upload && r.state == TransferState.running && r.localPath == target && r.remote == remote) return r;
     }
-    final t = Transfer(p.posix.basename(remote), upload: false)..localPath = target;
+    final t = Transfer(p.posix.basename(remote), upload: false)
+      ..localPath = target
+      ..remote = remote;
     list.insert(0, t);
     _run(t, () async {
       final plan = <(String, String, int, int?)>[];
       await _planDownload(sftp, remote, target, plan, t);
+      _apart(plan);
       t.filesTotal = plan.length;
       t.bytesTotal = plan.fold(0, (s, e) => s + e.$3);
       for (final (src, dst, size, mtime) in plan) {
@@ -75,7 +79,7 @@ class Transfers {
         final f = File(dst);
         if (await f.exists() &&
             await f.length() == size &&
-            (mtime == null || _notOlder(await f.lastModified(), mtime))) {
+            (mtime == null || _sameTime(await f.lastModified(), mtime))) {
           t.filesSkipped++;
           t.filesDone++;
           t.bytesDone += size;
@@ -89,25 +93,27 @@ class Transfers {
         final sink = part.openWrite();
         final base = t.bytesDone;
         try {
-          await for (final chunk in file.read(
-            onProgress: (n) {
-              t.bytesDone = base + n;
-              _tick();
-            },
-          )) {
-            if (t._cancel) break;
-            sink.add(chunk);
+          try {
+            await for (final chunk in file.read(
+              onProgress: (n) {
+                t.bytesDone = base + n;
+                _tick();
+              },
+            )) {
+              if (t._cancel) break;
+              sink.add(chunk);
+            }
+          } finally {
+            await sink.close();
+            await file.close();
           }
+          if (t._cancel) return;
+          if (await f.exists()) await f.delete();
+          await part.rename(dst);
         } finally {
-          await sink.close();
-          await file.close();
+          if (await part.exists()) await part.delete(); // cut, cancelled or failed
         }
-        if (t._cancel) {
-          await part.delete();
-          return;
-        }
-        if (await f.exists()) await f.delete();
-        await part.rename(dst);
+        if (t._cancel) return;
         if (mtime != null) {
           try {
             await f.setLastModified(DateTime.fromMillisecondsSinceEpoch(mtime * 1000));
@@ -196,11 +202,23 @@ class Transfers {
         } finally {
           await file.close();
         }
-        if (t._cancel) {
-          await sftp.remove(tmp);
-          return;
+        try {
+          if (t._cancel) return;
+          try {
+            await sftp.rename(tmp, dst); // replaces an older copy (posix-rename)
+          } on SftpStatusError {
+            // A server without posix-rename does not rename onto a file.
+            try {
+              await sftp.remove(dst);
+            } catch (_) {}
+            await sftp.rename(tmp, dst);
+          }
+        } finally {
+          try {
+            await sftp.remove(tmp); // fails when it was renamed, as it should
+          } catch (_) {}
         }
-        await sftp.rename(tmp, dst); // replaces an older copy (posix-rename)
+        if (t._cancel) return;
         t.bytesDone = base + size;
         t.filesDone++;
         _tick();
@@ -238,9 +256,24 @@ class Transfers {
 
   static String _temp(String path) => '$path.${DateTime.now().microsecondsSinceEpoch}.part';
 
-  /// The copy here is not older than the remote file (whole seconds; a copy
-  /// whose time could not be set has its download time, which is later).
-  static bool _notOlder(DateTime local, int remoteSeconds) => local.millisecondsSinceEpoch ~/ 1000 >= remoteSeconds - 1;
+  /// The copy here has the remote file's time (set after each download;
+  /// SFTP times have whole seconds).
+  static bool _sameTime(DateTime local, int remoteSeconds) =>
+      (local.millisecondsSinceEpoch ~/ 1000 - remoteSeconds).abs() <= 1;
+
+  /// Two remote names that are one file here (Run1 and run1 where case does
+  /// not count, "a:b" and "a_b" on Windows): the later gets " (2)".
+  static void _apart(List<(String, String, int, int?)> plan) {
+    final seen = <String>{};
+    for (var i = 0; i < plan.length; i++) {
+      var (src, dst, size, mtime) = plan[i];
+      final ext = p.extension(dst), stem = dst.substring(0, dst.length - ext.length);
+      for (var n = 2; !seen.add(dst.toLowerCase()); n++) {
+        dst = '$stem ($n)$ext';
+      }
+      plan[i] = (src, dst, size, mtime);
+    }
+  }
 
   void _run(Transfer t, Future<void> Function() body) {
     _tick(force: true);
@@ -274,10 +307,13 @@ String humanBytes(num n) {
 
 /// A remote name that is valid here: on Windows, characters it forbids
 /// become "_" (a ":" would otherwise write into a hidden stream of another
-/// file, and a "\\" would make folders), as do trailing dots and spaces.
+/// file, and a "\\" would make folders), as do trailing dots and spaces, and
+/// device names (CON, NUL, COM1, ... also with an extension) get a "_".
 String localName(String name, {bool? windows}) {
   if (!(windows ?? Platform.isWindows)) return name;
   var n = name.replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_');
   n = n.replaceAll(RegExp(r'[. ]+$'), '_');
-  return n.isEmpty || n == '..' ? '_' : n;
+  if (n.isEmpty || n == '..') return '_';
+  if (RegExp(r'^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)', caseSensitive: false).hasMatch(n)) n = '_$n';
+  return n;
 }

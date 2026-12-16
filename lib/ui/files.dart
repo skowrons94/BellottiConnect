@@ -41,9 +41,17 @@ class _FilesScreenState extends State<FilesScreen> {
   }
 
   /// The connection's SFTP session (a new one after a reconnect).
+  /// Errors become a message (null), never an endless spinner.
   Future<SftpClient?> _client() async {
     final conns = App.i.connections;
-    if (conns.isConnected(widget.host.id)) return conns.sftp(widget.host);
+    if (conns.isConnected(widget.host.id)) {
+      try {
+        return await conns.sftp(widget.host);
+      } catch (e) {
+        toast(e is ConnectError ? e.message : 'Files on ${widget.host.name}: $e', error: true);
+        return null;
+      }
+    }
     if (!mounted) return null;
     return withHost(context, widget.host, () => conns.sftp(widget.host));
   }
@@ -112,6 +120,8 @@ class _FilesScreenState extends State<FilesScreen> {
         _loading = false;
       });
     } catch (e) {
+      // A session that broke is replaced on the next try (Retry).
+      if (e is! SftpStatusError) App.i.connections.dropSftp(widget.host);
       if (!mounted) return;
       setState(() {
         _loading = false;

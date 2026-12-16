@@ -60,6 +60,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     session.stdout.cast<List<int>>().transform(const Utf8Decoder(allowMalformed: true)).listen(terminal.write);
     session.stderr.cast<List<int>>().transform(const Utf8Decoder(allowMalformed: true)).listen(terminal.write);
     session.done.then((_) {
+      terminal.onOutput = null; // typing after the end goes nowhere
       terminal.write('\r\n[closed]\r\n');
       if (mounted) setState(() => _ended = true);
     });
@@ -95,6 +96,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 autofocus: true,
                 keyboardType: TextInputType.visiblePassword,
                 textStyle: const TerminalStyle(fontSize: 13),
+                theme: Theme.of(context).brightness == Brightness.dark ? TerminalThemes.defaultTheme : _lightTerminal,
               ),
             ),
             if (isMobile) _keys(context),
@@ -138,3 +140,30 @@ class _TerminalScreenState extends State<TerminalScreen> {
     padding: WidgetStateProperty.all(const EdgeInsets.symmetric(horizontal: 8)),
   );
 }
+
+/// The terminal in light mode: dark text on white, colours readable on it.
+const _lightTerminal = TerminalTheme(
+  cursor: Color(0xAA333333),
+  selection: Color(0x553B8EEA),
+  foreground: Color(0xFF1F1F1F),
+  background: Color(0xFFFFFFFF),
+  black: Color(0xFF000000),
+  red: Color(0xFFCD3131),
+  green: Color(0xFF00803A),
+  yellow: Color(0xFF946C00),
+  blue: Color(0xFF0451A5),
+  magenta: Color(0xFFBC05BC),
+  cyan: Color(0xFF0E7D9C),
+  white: Color(0xFF555555),
+  brightBlack: Color(0xFF666666),
+  brightRed: Color(0xFFCD3131),
+  brightGreen: Color(0xFF14A05A),
+  brightYellow: Color(0xFFB5890A),
+  brightBlue: Color(0xFF0451A5),
+  brightMagenta: Color(0xFFBC05BC),
+  brightCyan: Color(0xFF0E7D9C),
+  brightWhite: Color(0xFF7F7F7F),
+  searchHitBackground: Color(0xFFFFFF2B),
+  searchHitBackgroundCurrent: Color(0xFF31FF26),
+  searchHitForeground: Color(0xFF000000),
+);

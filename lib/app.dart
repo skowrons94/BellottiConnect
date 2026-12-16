@@ -32,6 +32,15 @@ class App {
   /// What is being waited for (shown as a banner), or null.
   final busy = ValueNotifier<String?>(null);
 
+  /// Light, dark, or as the system (saved).
+  late final themeMode = ValueNotifier<ThemeMode>(
+    ThemeMode.values.where((m) => m.name == store.prefs['theme']).firstOrNull ?? ThemeMode.system,
+  );
+  Future<void> setThemeMode(ThemeMode m) async {
+    themeMode.value = m;
+    await store.setPref('theme', m.name);
+  }
+
   static Future<void> init() async => i = App._(await AppStore.open());
 
   static void initWith(AppStore store) => i = App._(store);

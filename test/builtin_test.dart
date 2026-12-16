@@ -30,11 +30,11 @@ void main() {
     expect(local.single.hostname, 'shipped');
   });
 
-  test('a host reached through a built-in host that is gone is reached directly, not lost', () {
+  test('a host reached through a built-in host that is gone stays, and says its jump is missing', () {
     final local = [h('gate'), h('daq', jump: 'gate', builtIn: false)];
     syncBuiltIn(local, []);
     expect(local.single.id, 'daq');
-    expect(local.single.jump, isNull);
+    expect(() => route(local.single, {'daq': local.single}), throwsStateError);
   });
 
   test('the same version changes nothing; a first start gets every Bellotti host', () {

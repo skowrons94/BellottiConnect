@@ -1,0 +1,184 @@
+/// Desktop: an icon in the menu bar (macOS) or the taskbar tray (Windows,
+/// Linux) whose menu opens pages, files and terminals and lists the running
+/// tunnels. Closing the window while something is connected only hides it,
+/// so tunnels keep running; Quit in the menu ends everything.
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:tray_manager/tray_manager.dart' as tray;
+import 'package:window_manager/window_manager.dart' as wm;
+
+import 'app.dart';
+import 'model.dart';
+import 'shortcuts.dart';
+import 'ui/home.dart' show openUrl;
+
+bool get isDesktop => Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+
+class Desktop {
+  Desktop._();
+  static final i = Desktop._();
+
+  tray.TrayIcon? _icon;
+  wm.Window? _window;
+
+  bool get _busy => App.i.tunnels.all.isNotEmpty || App.i.store.hosts.any((h) => App.i.connections.isConnected(h.id));
+
+  /// Native menus free themselves when collected: keep the current ones.
+  final _keep = <Object>[];
+  Timer? _rebuild;
+
+  Future<void> start() async {
+    if (!isDesktop) return;
+    _window = wm.WindowManager.instance.getCurrent();
+    _window?.addListener((e) {
+      // Closing while something is connected only hides the window: tunnels
+      // keep running, the tray menu brings it back. Otherwise it quits.
+      if (e is wm.WindowCloseRequestedEvent && _icon != null && _busy) {
+        e.request.cancel();
+        _window?.hide();
+      }
+    });
+    try {
+      final icon = tray.TrayIcon.create();
+      if (icon == null) return;
+      _icon = icon;
+      // macOS draws a template image in the menu bar's own colour.
+      icon.icon = tray.ImageAsset.fromAsset(
+        Platform.isMacOS ? 'assets/icon/tray_template.png' : 'assets/icon/tray.png',
+      );
+      if (Platform.isMacOS) icon.isIconTemplate = true;
+      icon.setTooltip('Bellotti Connect');
+      // macOS: a click opens the menu, as in the menu bar. Windows: a click
+      // shows the window, a right click the menu. Linux: the panel decides.
+      icon.setContextMenuTrigger(
+        Platform.isWindows ? tray.ContextMenuTrigger.rightClicked : tray.ContextMenuTrigger.clicked,
+      );
+      if (Platform.isWindows) {
+        icon.addListener((e) {
+          if (e is tray.TrayIconClickedEvent) show();
+        });
+      }
+      _build();
+      icon.setVisible(true);
+      App.i.changes.listen((_) {
+        _rebuild?.cancel();
+        _rebuild = Timer(const Duration(milliseconds: 300), _build);
+      });
+    } catch (_) {
+      _icon = null; // no tray here (e.g. a panel without one): the window works as before
+    }
+  }
+
+  Future<void> show() async {
+    _window?.show();
+    _window?.focus();
+  }
+
+  /// Show the window, then run [action] in it.
+  Future<void> _run(String action) async {
+    await show();
+    await runAction(action);
+  }
+
+  Future<void> quit() async {
+    await App.i.tunnels.stopAll();
+    App.i.connections.disconnectAll();
+    exit(0);
+  }
+
+  void _build() {
+    final icon = _icon;
+    if (icon == null) return;
+    final keep = <Object>[];
+    tray.Menu menu() => tray.Menu.create()!..also(keep.add);
+    tray.MenuItem item(tray.Menu m, String label, {void Function()? onClick, bool? checked, bool enabled = true}) {
+      final it = tray.MenuItem.createWithLabelAndType(
+        label,
+        checked == null ? tray.MenuItemType.normal : tray.MenuItemType.checkbox,
+      )!;
+      if (checked != null) it.state = checked ? tray.MenuItemState.checked : tray.MenuItemState.unchecked;
+      it.isEnabled = enabled;
+      if (onClick != null) {
+        it.addListener((e) {
+          if (e is tray.MenuItemClickedEvent) onClick();
+        });
+      }
+      keep.add(it);
+      m.addItem(it);
+      return it;
+    }
+
+    final app = App.i;
+    final root = menu();
+    item(root, 'Open Bellotti Connect', onClick: show);
+    final tunnels = app.tunnels.all;
+    if (tunnels.isNotEmpty) {
+      root.addSeparator();
+      item(root, 'Running', enabled: false);
+      for (final t in tunnels) {
+        final sub = menu();
+        if (t.url.isNotEmpty) item(sub, 'Open', onClick: () => openUrl(t.url));
+        item(sub, 'Stop', onClick: () => app.tunnels.stop(t.host, t.forward));
+        item(root, '${t.forward.label} · ${t.host.name}  :${t.localPort}').submenu = sub;
+      }
+    }
+    root.addSeparator();
+    for (final h in app.store.hosts) {
+      item(root, _hostLabel(h)).submenu = _hostMenu(h, menu, item);
+    }
+    root.addSeparator();
+    if (tunnels.isNotEmpty || app.store.hosts.any((h) => app.connections.isConnected(h.id))) {
+      item(
+        root,
+        'Disconnect all',
+        onClick: () async {
+          await app.tunnels.stopAll();
+          app.connections.disconnectAll();
+        },
+      );
+    }
+    item(root, 'Quit Bellotti Connect', onClick: quit);
+    icon.setContextMenu(root);
+    _keep
+      ..clear()
+      ..addAll(keep);
+  }
+
+  String _hostLabel(Host h) => App.i.connections.isConnected(h.id) ? '● ${h.name}' : h.name;
+
+  tray.Menu _hostMenu(
+    Host h,
+    tray.Menu Function() menu,
+    tray.MenuItem Function(tray.Menu, String, {void Function()? onClick, bool? checked, bool enabled}) item,
+  ) {
+    final app = App.i;
+    final m = menu();
+    for (final f in h.forwards) {
+      final running = app.tunnels.find(h, f);
+      item(
+        m,
+        running == null ? f.label : '${f.label}  :${running.localPort}',
+        checked: running != null,
+        onClick: running != null && running.url.isNotEmpty ? () => openUrl(running.url) : () => _run(pageAction(h, f)),
+      );
+    }
+    if (h.forwards.isNotEmpty) m.addSeparator();
+    item(m, 'Files', onClick: () => _run(filesAction(h)));
+    item(m, 'Terminal', onClick: () => _run(terminalAction(h)));
+    if (app.connections.isConnected(h.id)) {
+      m.addSeparator();
+      item(m, 'Disconnect', onClick: () => app.connections.disconnect(h.id));
+    }
+    return m;
+  }
+}
+
+extension<T> on T {
+  T also(void Function(T) f) {
+    f(this);
+    return this;
+  }
+}

@@ -112,7 +112,19 @@ class Connections {
   /// transfers (each session is a channel; servers allow about ten).
   Future<SftpClient> sftp(Host target) async {
     final c = await client(target);
-    return _sftp[c] ??= c.sftp();
+    final f = _sftp[c] ??= c.sftp();
+    try {
+      return await f;
+    } catch (_) {
+      if (identical(_sftp[c], f)) _sftp[c] = null; // the next call opens a new one
+      rethrow;
+    }
+  }
+
+  /// Forget the SFTP session of [target]'s connection (after it broke).
+  void dropSftp(Host target) {
+    final c = _clients[target.id];
+    if (c != null) _sftp[c] = null;
   }
 
   Future<SSHClient> _one(Host h, SSHClient? via) {
@@ -166,17 +178,16 @@ class Connections {
     String? hostKeyProblem;
     var tries = 0;
     var cancelled = false;
-    var usedStored = false;
+    var storedRefused = false;
     String? toRemember;
     final stored = await secrets.password(h.id);
 
     Future<String?> nextPassword() async {
       if (cancelled) return null;
       tries++;
-      if (tries == 1 && stored != null && stored.isNotEmpty) {
-        usedStored = true;
-        return stored;
-      }
+      if (tries == 1 && stored != null && stored.isNotEmpty) return stored;
+      // Asked again after the saved one was sent: the server refused it.
+      if (tries == 2 && stored != null && stored.isNotEmpty) storedRefused = true;
       final answer = await prompter.askPassword(h, retry: tries > 1);
       if (answer == null) {
         cancelled = true;
@@ -217,7 +228,12 @@ class Connections {
         final answers = <String>[];
         for (final p in request.prompts) {
           String? a;
-          if (p.promptText.toLowerCase().contains('password')) {
+          // The account password (also "Passwort"), not a one-time password
+          // or a verification code, which are asked as they are and not saved.
+          final q = p.promptText.toLowerCase();
+          final isPassword =
+              !p.echo && q.contains('passw') && !RegExp(r'one.time|otp|oath|token|code|verification').hasMatch(q);
+          if (isPassword) {
             a = await nextPassword();
           } else if (!cancelled) {
             // Another question (a one-time code): asked as it is, never saved.
@@ -239,8 +255,9 @@ class Connections {
     } catch (e) {
       client.close();
       if (hostKeyProblem != null) throw ConnectError(hostKeyProblem!);
+      if (storedRefused) await secrets.setPassword(h.id, null);
+      if (e is SSHAuthAbortError) throw ConnectError('${h.name}: the connection closed during the login.');
       if (e is SSHAuthError) {
-        if (usedStored && (tries > 1 || !cancelled)) await secrets.setPassword(h.id, null); // refused
         if (cancelled) throw ConnectError('${h.name}: login cancelled.');
         throw ConnectError('${h.name}: login refused for ${h.username}. Check the user name and password.');
       }

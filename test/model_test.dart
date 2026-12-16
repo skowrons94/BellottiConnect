@@ -57,6 +57,8 @@ void main() {
     expect(localName(r'a\..\b', windows: true), 'a_.._b');
     expect(localName('end. ', windows: true), 'end_');
     expect(localName('..', windows: true), '_');
+    expect(localName('nul.txt', windows: true), '_nul.txt');
+    expect(localName('console.log', windows: true), 'console.log');
     expect(localName('run_12:00.dat', windows: false), 'run_12:00.dat');
   });
 }

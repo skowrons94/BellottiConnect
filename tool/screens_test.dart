@@ -42,31 +42,23 @@ void main() {
     debugDisableShadows = true;
   }
 
-  testWidgets('home, desktop', (t) => shot(t, const Size(900, 900), const BellottiConnect(), 'home-desktop'));
-  testWidgets('home, phone', (t) => shot(t, const Size(390, 844), const BellottiConnect(), 'home-phone'));
-  testWidgets('new computer, phone', (t) async {
-    await shot(
-      t,
-      const Size(390, 844),
-      MaterialApp(
-        theme: ThemeData(fontFamily: 'Roboto'),
-        debugShowCheckedModeBanner: false,
-        home: const HostEditScreen(),
-      ),
-      'new-phone',
+  for (final dark in [false, true]) {
+    final m = dark ? 'dark' : 'light';
+    Widget app(Widget home) => MaterialApp(
+      theme: appTheme(ColorScheme.fromSeed(seedColor: seed)),
+      darkTheme: appTheme(ColorScheme.fromSeed(seedColor: seed, brightness: Brightness.dark)),
+      themeMode: dark ? ThemeMode.dark : ThemeMode.light,
+      debugShowCheckedModeBanner: false,
+      home: home,
     );
-  });
-  testWidgets('edit, phone', (t) async {
-    final h = App.i.store.byId['shades-daq']!;
-    await shot(
-      t,
-      const Size(390, 844),
-      MaterialApp(
-        theme: ThemeData(fontFamily: 'Roboto'),
-        debugShowCheckedModeBanner: false,
-        home: HostEditScreen(host: h),
-      ),
-      'edit-phone',
-    );
-  });
+    testWidgets('home $m', (t) async {
+      App.i.themeMode.value = dark ? ThemeMode.dark : ThemeMode.light;
+      await shot(t, const Size(1000, 800), const BellottiConnect(), 'home-desktop-$m');
+      await shot(t, const Size(390, 844), const BellottiConnect(), 'home-phone-$m');
+    });
+    testWidgets('edit $m', (t) async {
+      await shot(t, const Size(390, 844), app(HostEditScreen(host: App.i.store.byId['shades-daq']!)), 'login-phone-$m');
+      await shot(t, const Size(390, 844), app(const HostEditScreen()), 'new-phone-$m');
+    });
+  }
 }

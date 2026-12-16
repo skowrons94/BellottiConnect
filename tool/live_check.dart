@@ -86,9 +86,13 @@ Future<void> main(List<String> a) async {
     await Future.delayed(const Duration(milliseconds: 200));
   }
   print('upload over the old copy ${up2.state} ${up2.filesDone}/${up2.filesTotal} ${up2.error ?? ''}');
-  print('left-over temporary files here: ${Directory(a[2]).listSync(recursive: true).where((e) => e.path.endsWith('.part')).length}');
   print(
-    String.fromCharCodes(await daq.run('ls -laR /tmp/bellotti-connect-check | head -12; rm -rf /tmp/bellotti-connect-check')),
+    'left-over temporary files here: ${Directory(a[2]).listSync(recursive: true).where((e) => e.path.endsWith('.part')).length}',
+  );
+  print(
+    String.fromCharCodes(
+      await daq.run('ls -laR /tmp/bellotti-connect-check | head -12; rm -rf /tmp/bellotti-connect-check'),
+    ),
   );
   await tunnels.stopAll();
   c.disconnect('bellotti-data');

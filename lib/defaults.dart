@@ -10,7 +10,9 @@ List<Host> bellottiHosts() => [for (final h in _hosts()) h..builtIn = true];
 /// Brings [local] (changed in place) in line with the built-in hosts of this
 /// version: they replace the saved ones (a user name typed here stays when
 /// the built-in host has none), built-in hosts no longer shipped go, and the
-/// computers added on this device stay, after the built-in ones.
+/// computers added on this device stay, after the built-in ones. One reached
+/// through a host that went keeps its jump: connecting says so, instead of
+/// trying its private address directly.
 /// Returns true when something changed.
 bool syncBuiltIn(List<Host> local, List<Host> shipped) {
   final before = jsonList(local);
@@ -25,10 +27,6 @@ bool syncBuiltIn(List<Host> local, List<Host> shipped) {
     ..clear()
     ..addAll(shipped)
     ..addAll(own);
-  final present = {for (final h in local) h.id};
-  for (final h in own) {
-    if (h.jump != null && !present.contains(h.jump)) h.jump = null;
-  }
   return jsonList(local) != before;
 }
 

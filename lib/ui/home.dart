@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:home_widget/home_widget.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -29,9 +30,18 @@ class HomeScreen extends StatelessWidget {
         actions: [
           PopupMenuButton<String>(
             onSelected: (v) => _menu(context, v),
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'disconnect', child: Text('Disconnect all')),
-              PopupMenuItem(value: 'forget', child: Text('Forget saved passwords')),
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'disconnect', child: Text('Disconnect all')),
+              const PopupMenuItem(value: 'forget', child: Text('Forget saved passwords')),
+              if (Platform.isAndroid)
+                const PopupMenuItem(value: 'widget', child: Text('Add a widget to the home screen')),
+              const PopupMenuDivider(),
+              for (final (m, label) in const [
+                (ThemeMode.system, 'Theme as the system'),
+                (ThemeMode.light, 'Light'),
+                (ThemeMode.dark, 'Dark'),
+              ])
+                CheckedPopupMenuItem(value: 'theme:${m.name}', checked: app.themeMode.value == m, child: Text(label)),
             ],
           ),
         ],
@@ -62,23 +72,42 @@ class HomeScreen extends StatelessWidget {
                       ),
               ),
               Expanded(
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
-                  children: [
-                    if (tunnels.isNotEmpty) _TunnelsCard(tunnels: tunnels),
-                    for (final g in groups.entries) ...[
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(4, 16, 4, 6),
-                        child: Text(g.key, style: Theme.of(context).textTheme.titleSmall),
-                      ),
-                      for (final h in g.value) HostCard(host: h),
-                    ],
-                    if (hosts.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.all(32),
-                        child: Center(child: Text('No computers yet.')),
-                      ),
-                  ],
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    // Two columns of cards in a wide window.
+                    final cols = box.maxWidth >= 720 ? 2 : 1;
+                    final w = (box.maxWidth - 24 - (cols - 1) * 10) / cols;
+                    final heading = Theme.of(context).textTheme.labelLarge
+                        ?.copyWith(color: Theme.of(context).colorScheme.primary, letterSpacing: 0.6);
+                    return ListView(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
+                      children: [
+                        if (tunnels.isNotEmpty) _TunnelsCard(tunnels: tunnels),
+                        for (final g in groups.entries) ...[
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
+                            child: Text(g.key.toUpperCase(), style: heading),
+                          ),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 10,
+                            children: [
+                              for (final h in g.value)
+                                SizedBox(
+                                  width: w,
+                                  child: HostCard(host: h),
+                                ),
+                            ],
+                          ),
+                        ],
+                        if (hosts.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.all(32),
+                            child: Center(child: Text('No computers yet.')),
+                          ),
+                      ],
+                    );
+                  },
                 ),
               ),
             ],
@@ -91,6 +120,16 @@ class HomeScreen extends StatelessWidget {
   Future<void> _menu(BuildContext context, String v) async {
     final app = App.i;
     switch (v) {
+      case 'widget':
+        try {
+          await HomeWidget.requestPinWidget(
+            qualifiedAndroidName: 'io.github.skowrons94.bellotti_connect.ShortcutsWidget',
+          );
+        } catch (_) {
+          toast('Add it from the home screen: long press, Widgets, Bellotti Connect.');
+        }
+      case final t when t.startsWith('theme:'):
+        await app.setThemeMode(ThemeMode.values.byName(t.substring(6)));
       case 'disconnect':
         await app.tunnels.stopAll();
         app.connections.disconnectAll();
@@ -144,6 +183,7 @@ class _TunnelsCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Card(
+      margin: const EdgeInsets.only(top: 4, bottom: 8),
       color: scheme.secondaryContainer,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
@@ -201,24 +241,23 @@ class HostCard extends StatelessWidget {
     final user = h.username.isEmpty ? '' : '${h.username}@';
     final scheme = Theme.of(context).colorScheme;
     return Card(
-      margin: const EdgeInsets.symmetric(vertical: 4),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 4, 10),
+        padding: const EdgeInsets.fromLTRB(14, 12, 4, 14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                Icon(Icons.circle, size: 10, color: connected ? Colors.green : scheme.outlineVariant),
-                const SizedBox(width: 10),
+                _HostIcon(connected: connected, scheme: scheme),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(h.name, style: Theme.of(context).textTheme.titleMedium),
                       Text(
-                        '$user${h.hostname}$via',
-                        style: Theme.of(context).textTheme.bodySmall,
+                        connected ? 'Connected · $user${h.hostname}' : '$user${h.hostname}$via',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ],
@@ -337,4 +376,48 @@ class _ForwardButton extends StatelessWidget {
             onPressed: () => useForward(context, host, forward),
           );
   }
+}
+
+/// A computer, tinted when connected, with a green dot.
+class _HostIcon extends StatelessWidget {
+  const _HostIcon({required this.connected, required this.scheme});
+  final bool connected;
+  final ColorScheme scheme;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 42,
+    height: 42,
+    child: Stack(
+      children: [
+        Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: connected ? scheme.primaryContainer : scheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(
+            Icons.dns_outlined,
+            size: 22,
+            color: connected ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+          ),
+        ),
+        if (connected)
+          Positioned(
+            right: 0,
+            bottom: 0,
+            child: Container(
+              width: 13,
+              height: 13,
+              decoration: BoxDecoration(
+                color: const Color(0xFF2EB872),
+                shape: BoxShape.circle,
+                border: Border.all(color: scheme.surfaceContainerLow, width: 2),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
 }
