@@ -70,8 +70,21 @@ List<Host> _hosts() => [
     forwards: [Forward(label: 'WebDAQ', remotePort: 3001, localPort: 3001, url: 'http://127.0.0.1:{port}/')],
   ),
   Host(
-    id: 'daq-12c12c',
+    id: 'daq-12c12c-2',
     name: '12C+12C DAQ',
+    hostname: '192.168.100.14',
+    username: 'luna',
+    jump: 'bellotti-data',
+    group: '12C+12C',
+    startPath: '/data/12C12C/data',
+    forwards: [
+      Forward(label: 'WebDAQ', remotePort: 5001, localPort: 5001, url: 'http://127.0.0.1:{port}/'),
+      Forward(label: 'Graphite', remotePort: 8080, localPort: 8080, url: 'http://127.0.0.1:{port}/'),
+    ],
+  ),
+  Host(
+    id: 'daq-12c12c',
+    name: '12C+12C DAQ (old NUC)',
     hostname: '192.168.100.13',
     username: 'luna',
     jump: 'bellotti-data',
