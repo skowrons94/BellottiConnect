@@ -32,6 +32,12 @@ bool syncBuiltIn(List<Host> local, List<Host> shipped) {
 
 String jsonList(List<Host> hosts) => [for (final h in hosts) h.toJson()].toString();
 
+/// Remote desktops, through a tunnel to the computer: [local] is the port
+/// on this device (fixed, so the desktop program can remember it).
+Forward rdp(int local) => Forward(label: 'Remote Desktop', remotePort: 3389, localPort: local, url: 'rdp://full%20address=s:127.0.0.1:{port}');
+Forward nx(int local) => Forward(label: 'NoMachine', remotePort: 4000, localPort: local, url: 'nx://127.0.0.1:{port}');
+Forward vnc(int local) => Forward(label: 'VNC', remotePort: 5900, localPort: local, url: 'vnc://127.0.0.1:{port}');
+
 List<Host> _hosts() => [
   Host(
     id: 'bellotti-data',
@@ -39,6 +45,7 @@ List<Host> _hosts() => [
     hostname: '172.18.3.59',
     group: 'Bellotti',
     notes: 'Entry point. Needs the INFN VPN or the IBF network.',
+    forwards: [nx(14000), vnc(15900)],
   ),
   Host(
     id: 'collector',
@@ -58,6 +65,7 @@ List<Host> _hosts() => [
     username: 'shades',
     jump: 'bellotti-data',
     group: 'SHADES',
+    forwards: [nx(14001)],
   ),
   Host(
     id: 'shades-daq',
@@ -89,7 +97,17 @@ List<Host> _hosts() => [
     username: 'luna',
     jump: 'bellotti-data',
     group: '12C+12C',
-    forwards: [Forward(label: 'WebDAQ', remotePort: 3000, localPort: 3000, url: 'http://127.0.0.1:{port}/')],
+    forwards: [Forward(label: 'WebDAQ', remotePort: 3000, localPort: 3000, url: 'http://127.0.0.1:{port}/'), nx(14002)],
+  ),
+  Host(
+    id: 'win-12c12c',
+    name: '12C+12C Windows',
+    hostname: '192.168.100.2',
+    jump: 'bellotti-data',
+    group: '12C+12C',
+    notes: 'The LabVIEW PC. Its desktop only.',
+    shell: false,
+    forwards: [rdp(13389), nx(14003), vnc(15901)],
   ),
   Host(
     id: 'luna-login',

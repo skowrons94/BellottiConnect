@@ -13,9 +13,15 @@ import '../model.dart';
 import '../store.dart';
 import '../webdaq.dart';
 import 'home.dart';
+import 'tones.dart';
+import 'write_entry.dart';
 
 /// The host's WebDAQ forward (by its label), or null.
 Forward? webdaqForward(Host h) => h.forwards.where((f) => f.label.toLowerCase() == 'webdaq').firstOrNull;
+
+/// For tests and screenshots: reach WebDAQ another way (a local server).
+@visibleForTesting
+WebDaq? Function(Host host, String token)? webdaqOverride;
 
 /// Tokens typed in this session, for devices without a keychain.
 final _typed = <String, String>{};
@@ -23,29 +29,42 @@ final _typed = <String, String>{};
 /// Runs [read] on [host]'s WebDAQ: connects (asking for passwords as for a
 /// terminal) and asks for the person's token the first time, and again when
 /// WebDAQ refuses it. Errors become a message; null then.
-Future<T?> withWebDaq<T>(BuildContext context, Host host, Future<T> Function(WebDaq) read, {bool quiet = false}) async {
+/// Without a [context] (or [quiet]) nothing is asked and nothing is shown:
+/// only a saved token and an open connection are used.
+Future<T?> withWebDaq<T>(BuildContext? context, Host host, Future<T> Function(WebDaq) read, {bool quiet = false}) async {
   final f = webdaqForward(host);
   if (f == null) return null;
+  quiet = quiet || context == null;
+  if (quiet && webdaqOverride?.call(host, '') == null && !App.i.connections.isConnected(host.id)) return null;
+  final result = await _withWebDaq(context, host, f, read, quiet: quiet);
+  if (result is Status) App.i.noteStatus(host.id, result);
+  return result;
+}
+
+Future<T?> _withWebDaq<T>(BuildContext? context, Host host, Forward f, Future<T> Function(WebDaq) read, {required bool quiet}) async {
   final app = App.i;
   final secrets = app.store.secrets;
   for (var attempt = 0; attempt < 2; attempt++) {
     var token = _typed[host.id] ?? await secrets.webdaqToken(host.id);
     if (token == null || token.isEmpty) {
-      if (quiet || !context.mounted) return null;
+      if (quiet || context == null || !context.mounted) return null;
       token = await _askToken(context, host, refused: attempt > 0);
       if (token == null) return null;
       _typed[host.id] = token;
       await secrets.setWebdaqToken(host.id, token);
     }
-    final daq = WebDaq(() async => (await app.connections.client(host)).forwardLocal(f.remoteHost, f.remotePort), token);
+    final daq =
+        webdaqOverride?.call(host, token) ??
+        WebDaq(() async => (await app.connections.client(host)).forwardLocal(f.remoteHost, f.remotePort), token);
     try {
-      if (quiet) return await read(daq);
+      if (quiet || context == null) return await read(daq);
       if (!context.mounted) return null;
       return await withHost(context, host, () => read(daq), what: 'Reading WebDAQ on ${host.name}…', rethrowOther: true);
     } on WebDaqError catch (e) {
       if (e.badToken) {
-        _typed.remove(host.id);
-        await secrets.setWebdaqToken(host.id, null);
+        // Only this token: one typed meanwhile in another screen stays.
+        if (_typed[host.id] == token) _typed.remove(host.id);
+        if (await secrets.webdaqToken(host.id) == token) await secrets.setWebdaqToken(host.id, null);
         if (quiet) return null;
         toast(e.message, error: true);
         continue;
@@ -75,7 +94,7 @@ Future<String?> _askToken(BuildContext context, Host host, {required bool refuse
               padding: const EdgeInsets.only(bottom: 8),
               child: Text('Refused. Paste a new one.', style: TextStyle(color: Theme.of(c).colorScheme.error)),
             ),
-          const Text('In WebDAQ: Settings, My account, API tokens. A read-only one is enough.'),
+          const Text('In WebDAQ: Settings, My account, API tokens. Read-only tokens cannot write entries.'),
           const SizedBox(height: 10),
           TextField(
             controller: ctrl,
@@ -95,6 +114,7 @@ Future<String?> _askToken(BuildContext context, Host host, {required bool refuse
     ),
   );
   final t = ctrl.text.trim();
+  ctrl.dispose();
   return ok == true && t.isNotEmpty ? t : null;
 }
 
@@ -102,6 +122,9 @@ Future<void> forgetWebdaqToken(Host host) async {
   _typed.remove(host.id);
   await App.i.store.secrets.setWebdaqToken(host.id, null);
 }
+
+/// Set to the host after an entry was written there: its logbook reads again.
+final logbookWritten = ValueNotifier<(String, int)>(('', 0));
 
 /// Status and logbook of one WebDAQ.
 class WebDaqScreen extends StatelessWidget {
@@ -135,6 +158,17 @@ class WebDaqScreen extends StatelessWidget {
         bottom: const TabBar(tabs: [Tab(text: 'Status'), Tab(text: 'Logbook')]),
       ),
       body: TabBarView(children: [StatusView(host: host), LogbookView(host: host)]),
+      floatingActionButton: FloatingActionButton.extended(
+        icon: const Icon(Icons.edit_note),
+        label: const Text('Write'),
+        onPressed: () async {
+          final done = await Navigator.push<bool>(
+            context,
+            MaterialPageRoute(builder: (_) => WriteEntryScreen(host: host)),
+          );
+          if (done == true) logbookWritten.value = (host.id, logbookWritten.value.$2 + 1);
+        },
+      ),
     ),
   );
 }
@@ -209,14 +243,7 @@ const _tones = {
   'purple': Color(0xFFA855F7),
   'pink': Color(0xFFEC4899),
 };
-const _good = Color(0xFF2EB872);
-const _warn = Color(0xFFF59E0B);
-const _bad = Color(0xFFEF4444);
 
-/// The run line, e.g. "Run 1016 · 1 h 15 min" or "Idle · next run 1016".
-String runLine(Status s) => s.running
-    ? 'Run ${s.run ?? '?'}${s.started != null ? ' · ${span(DateTime.now().difference(s.started!))}' : ''}'
-    : 'Idle${s.run != null ? ' · next run ${s.run}' : ''}';
 
 class StatusList extends StatelessWidget {
   const StatusList({super.key, required this.status, required this.host});
@@ -249,15 +276,20 @@ class StatusList extends StatelessWidget {
     );
 
     return ListView(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 96), // room for Write
       physics: const AlwaysScrollableScrollPhysics(),
       children: [
         Card(
           margin: const EdgeInsets.only(bottom: 10),
           child: ListTile(
-            leading: Icon(s.running ? Icons.play_circle : Icons.pause_circle_outline, color: s.running ? _good : muted, size: 36),
+            leading: Icon(s.running ? Icons.play_circle : Icons.pause_circle_outline, color: s.running ? good(context) : muted, size: 36),
             title: Text(runLine(s), style: t.titleMedium),
-            subtitle: Text(s.experiment.isEmpty ? 'Read ${_clock(s.at)}' : '${s.experiment} · read ${_clock(s.at)}'),
+            // Kept after a failed read: said, so an old state is not taken for now.
+            subtitle: Text(
+              '${s.experiment.isEmpty ? 'Read' : '${s.experiment} · read'} ${_clock(s.at)}'
+              '${DateTime.now().difference(s.at).inSeconds > 45 ? ' · not updated' : ''}',
+              style: DateTime.now().difference(s.at).inSeconds > 45 ? TextStyle(color: warn(context)) : null,
+            ),
           ),
         ),
         if (s.alarms.isNotEmpty || s.muted)
@@ -267,7 +299,7 @@ class StatusList extends StatelessWidget {
               ListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.warning_amber, color: a.severity == 'critical' ? _bad : a.severity == 'warning' ? _warn : muted),
+                leading: Icon(Icons.warning_amber, color: a.severity == 'critical' ? bad(context) : a.severity == 'warning' ? warn(context) : muted),
                 title: Text(a.title),
                 subtitle: a.lines.isEmpty ? null : Text(a.lines.join('\n')),
                 trailing: a.acknowledged ? const Text('Seen') : null,
@@ -277,28 +309,28 @@ class StatusList extends StatelessWidget {
           section('Boards', [
             if (s.running) row('Total', rate(s.totalRate)),
             for (final b in s.boards)
-              row(b.name, b.failed ? 'Error' : '${rate(b.rate)}${b.lost > 0 ? ' · lost ${rate(b.lost)}' : ''}', color: b.failed ? _bad : null),
+              row(b.name, b.failed ? 'Error' : '${rate(b.rate)}${b.lost > 0 ? ' · lost ${rate(b.lost)}' : ''}', color: b.failed ? bad(context) : null),
             if (!s.running && s.boardCount != null)
-              row('Connected', '${s.boardCount! - s.boardsFailed} of ${s.boardCount}', color: s.boardsFailed > 0 ? _bad : null),
+              row('Connected', '${s.boardCount! - s.boardsFailed} of ${s.boardCount}', color: s.boardsFailed > 0 ? bad(context) : null),
           ]),
         if (s.currentModule.isNotEmpty && s.currentModule != 'none')
           section('Beam', [
             row(
               'Current',
               !s.currentConnected ? 'Not connected' : s.current == null ? '–' : '${s.current!.toStringAsFixed(3)} µA',
-              color: s.currentConnected ? null : _bad,
+              color: s.currentConnected ? null : bad(context),
             ),
             if (s.running && s.charge != null) row('Charge this run', '${s.charge!.toStringAsFixed(2)} µC'),
-            if (s.currentError.isNotEmpty) Text(s.currentError, style: TextStyle(color: _bad)),
+            if (s.currentError.isNotEmpty) Text(s.currentError, style: TextStyle(color: bad(context))),
           ]),
         if (s.devices.isNotEmpty)
           section('Slow control', [
             for (final d in s.devices) ...[
-              row(d.label, _deviceState(d.state), color: d.state == 'ok' ? null : (d.state == 'error' ? _bad : _warn)),
+              row(d.label, _deviceState(d.state), color: d.state == 'ok' ? null : (d.state == 'error' ? bad(context) : warn(context))),
               for (final r in d.readings.take(4))
                 Padding(
                   padding: const EdgeInsets.only(left: 12),
-                  child: row(r.$1, r.$2, color: r.$3 == 'error' || r.$3 == 'overrange' ? _bad : muted),
+                  child: row(r.$1, r.$2, color: r.$3 == 'error' || r.$3 == 'overrange' ? bad(context) : muted),
                 ),
             ],
           ]),
@@ -320,14 +352,14 @@ class StatusList extends StatelessWidget {
         if (s.checks.isNotEmpty)
           section('Checks', [
             row('Overall', s.checks == 'ok' ? 'OK' : s.checks == 'warn' ? 'Warnings' : 'Problems',
-                color: s.checks == 'ok' ? _good : s.checks == 'warn' ? _warn : _bad),
+                color: s.checks == 'ok' ? good(context) : s.checks == 'warn' ? warn(context) : bad(context)),
             for (final p in s.problems) Text(p, style: t.bodySmall),
           ]),
         if (s.gaps.isNotEmpty)
           Padding(
             padding: const EdgeInsets.all(8),
             child: Text(
-              s.gaps.entries.map((g) => 'Not read: ${g.key} (${g.value})').join('\n'),
+              s.gaps.entries.map((g) => 'Not read: ${g.key} (${g.value.replaceFirst('WebDAQ: ', '')})').join('\n'),
               style: t.bodySmall?.copyWith(color: muted),
             ),
           ),
@@ -375,8 +407,32 @@ class _LogbookViewState extends State<LogbookView> with AutomaticKeepAliveClient
   @override
   bool get wantKeepAlive => true;
 
+  void _reload() {
+    if (logbookWritten.value.$1 == widget.host.id) _more(fresh: true);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    logbookWritten.addListener(_reload);
+  }
+
+  @override
+  void dispose() {
+    logbookWritten.removeListener(_reload);
+    _search.dispose();
+    super.dispose();
+  }
+
+  String? _error;
+  bool _again = false;
+
   Future<void> _more({bool fresh = false}) async {
-    if (_loading || (!fresh && _end)) return;
+    if (_loading) {
+      _again = _again || fresh; // a search or reload asked meanwhile: after this one
+      return;
+    }
+    if (!fresh && (_end || _error != null)) return;
     setState(() {
       _loading = true;
       _started = true;
@@ -389,12 +445,17 @@ class _LogbookViewState extends State<LogbookView> with AutomaticKeepAliveClient
     if (!mounted) return;
     setState(() {
       _loading = false;
+      _error = page == null ? 'Not read.' : null;
       if (page == null) return;
       if (fresh) _items.clear();
       _items.addAll(page.items);
       _next = page.next;
       _end = page.next == null;
     });
+    if (_again) {
+      _again = false;
+      _more(fresh: true);
+    }
   }
 
   @override
@@ -440,6 +501,7 @@ class _LogbookViewState extends State<LogbookView> with AutomaticKeepAliveClient
                 return false;
               },
               child: ListView.builder(
+                padding: const EdgeInsets.only(bottom: 96), // room for Write
                 physics: const AlwaysScrollableScrollPhysics(),
                 itemCount: _items.length + 1,
                 itemBuilder: (context, i) {
@@ -449,7 +511,17 @@ class _LogbookViewState extends State<LogbookView> with AutomaticKeepAliveClient
                       child: Center(
                         child: _loading
                             ? const CircularProgressIndicator()
-                            : Text(_items.isEmpty ? 'Nothing here.' : (_end ? '' : ' '), style: TextStyle(color: muted)),
+                            : _error != null
+                            ? TextButton.icon(
+                                icon: const Icon(Icons.refresh),
+                                label: Text('$_error Try again'),
+                                onPressed: () {
+                                  final fresh = _items.isEmpty;
+                                  setState(() => _error = null);
+                                  _more(fresh: fresh);
+                                },
+                              )
+                            : Text(_items.isEmpty ? 'Nothing here.' : '', style: TextStyle(color: muted)),
                       ),
                     );
                   }
@@ -461,7 +533,7 @@ class _LogbookViewState extends State<LogbookView> with AutomaticKeepAliveClient
                     final extra = [
                       if (r.by.isNotEmpty) r.by,
                       if (!r.start && r.duration != null) span(Duration(seconds: r.duration!.round())),
-                      if (r.flag.isNotEmpty && !r.start) r.flag,
+                      if (!r.start && r.flag.isNotEmpty && r.flag != 'unknown') r.flag,
                     ].join(' · ');
                     return ListTile(
                       dense: true,
@@ -512,6 +584,7 @@ class EntryScreen extends StatefulWidget {
 
 class _EntryScreenState extends State<EntryScreen> {
   Entry? _e;
+  bool _failed = false;
   final _images = <String, Uint8List>{};
 
   @override
@@ -521,8 +594,13 @@ class _EntryScreenState extends State<EntryScreen> {
   }
 
   Future<void> _load() async {
+    setState(() => _failed = false);
     final e = await withWebDaq(context, widget.host, (d) => d.entry(widget.id));
-    if (!mounted || e == null) return;
+    if (!mounted) return;
+    if (e == null) {
+      setState(() => _failed = true);
+      return;
+    }
     setState(() => _e = e);
     for (final a in e.attachments.where((a) => a.image && a.size < 8 * 1024 * 1024)) {
       final b = await withWebDaq(context, widget.host, (d) => d.attachment(e.id, a.name), quiet: true);
@@ -553,7 +631,11 @@ class _EntryScreenState extends State<EntryScreen> {
     return Scaffold(
       appBar: AppBar(title: Text(widget.title.isEmpty ? 'Entry' : widget.title)),
       body: e == null
-          ? const Center(child: CircularProgressIndicator())
+          ? Center(
+              child: _failed
+                  ? TextButton.icon(icon: const Icon(Icons.refresh), label: const Text('Not read. Try again'), onPressed: _load)
+                  : const CircularProgressIndicator(),
+            )
           : SelectionArea(
               child: ListView(
                 padding: const EdgeInsets.all(16),
@@ -582,7 +664,17 @@ class _EntryScreenState extends State<EntryScreen> {
                     if (_images[a.name] != null)
                       GestureDetector(
                         onTap: () => _openFile(a),
-                        child: ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.memory(_images[a.name]!)),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.memory(
+                            _images[a.name]!,
+                            errorBuilder: (_, _, _) => OutlinedButton.icon(
+                              icon: const Icon(Icons.image_not_supported_outlined, size: 18),
+                              label: Text(a.name),
+                              onPressed: () => _openFile(a),
+                            ),
+                          ),
+                        ),
                       )
                     else
                       OutlinedButton.icon(
@@ -632,10 +724,18 @@ class _OverviewScreenState extends State<OverviewScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _all());
   }
 
+  bool _reading = false;
+
   /// One after the other, so password questions come one at a time.
   Future<void> _all() async {
-    for (final h in _hosts) {
-      await _one(h);
+    if (_reading) return;
+    _reading = true;
+    try {
+      for (final h in _hosts) {
+        await _one(h);
+      }
+    } finally {
+      _reading = false;
     }
   }
 
@@ -682,14 +782,14 @@ class _OverviewScreenState extends State<OverviewScreen> {
   Widget _summary(Status? s, Color muted) {
     if (s == null) return Text('Not read', style: TextStyle(color: muted));
     final alarms = s.alarms.where((a) => !a.acknowledged).length;
-    final bad = s.devices.where((d) => d.state == 'error' || d.state == 'stale').length;
+    final notOk = s.devices.where((d) => d.state == 'error' || d.state == 'stale').length;
     final parts = <(String, Color?)>[
-      (runLine(s), s.running ? _good : null),
-      if (s.running) (rate(s.totalRate), null),
-      if (s.boardsFailed > 0) ('${s.boardsFailed} board error${s.boardsFailed > 1 ? 's' : ''}', _bad),
+      (runLine(s), s.running ? good(context) : null),
+      if (s.running && s.boards.isNotEmpty) (rate(s.totalRate), null),
+      if (s.boardsFailed > 0) ('${s.boardsFailed} board error${s.boardsFailed > 1 ? 's' : ''}', bad(context)),
       if (s.currentConnected && s.current != null) ('${s.current!.toStringAsFixed(2)} µA', null),
-      if (alarms > 0) ('$alarms alarm${alarms > 1 ? 's' : ''}', _bad),
-      if (bad > 0) ('$bad device${bad > 1 ? 's' : ''} not OK', _warn),
+      if (alarms > 0) ('$alarms alarm${alarms > 1 ? 's' : ''}', bad(context)),
+      if (notOk > 0) ('$notOk device${notOk > 1 ? 's' : ''} not OK', warn(context)),
       if (s.openEntries.isNotEmpty) ('${s.openEntries.length} open', null),
     ];
     return Padding(
@@ -701,4 +801,25 @@ class _OverviewScreenState extends State<OverviewScreen> {
       ),
     );
   }
+}
+
+/// Every 30 s the WebDAQs already connected are read again, without asking
+/// anything: the home screen, the tray and the widget show the result.
+Timer? _watch;
+void startDaqWatch() {
+  _watch?.cancel();
+  var busy = false;
+  _watch = Timer.periodic(const Duration(seconds: 30), (_) async {
+    if (busy) return; // a slow host never piles reads up
+    busy = true;
+    try {
+      for (final h in App.i.store.hosts) {
+        if (webdaqForward(h) != null && App.i.connections.isConnected(h.id)) {
+          await withWebDaq(null, h, (d) => d.status());
+        }
+      }
+    } finally {
+      busy = false;
+    }
+  });
 }

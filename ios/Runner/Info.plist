@@ -8,6 +8,10 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>To connect to the computers of your laboratory.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>To add a photo to a logbook entry.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>To add a photo to a logbook entry.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

@@ -1,6 +1,7 @@
 /// Actions that start outside the window: the tray menu (desktop), the home
 /// screen widget (Android) and the app icon's shortcuts (Android, iOS).
-/// Each is a string, `page:HOST:BUTTON`, `files:HOST` or `terminal:HOST`,
+/// Each is a string, `page:HOST:BUTTON`, `files:HOST`, `terminal:HOST` or
+/// `daq:HOST` (its WebDAQ status),
 /// so the platforms can store and pass it back.
 library;
 
@@ -17,10 +18,19 @@ import 'model.dart';
 import 'ui/files.dart';
 import 'ui/home.dart';
 import 'ui/terminal.dart';
+import 'ui/webdaq_screen.dart';
+import 'webdaq.dart';
 
 String pageAction(Host h, Forward f) => 'page:${h.id}:${f.label}';
 String filesAction(Host h) => 'files:${h.id}';
 String terminalAction(Host h) => 'terminal:${h.id}';
+String daqAction(Host h) => 'daq:${h.id}';
+
+/// The DAQs read last, one line each: "12C+12C DAQ: Run 1016 · 1 h 15 min".
+List<({String text, String action})> daqLines() => [
+  for (final e in App.i.daq.entries)
+    if (App.i.store.byId[e.key] case final h?) (text: '${h.name}: ${shortLine(e.value)}', action: daqAction(h)),
+];
 
 /// Runs [action] in the window (which must be showing).
 Future<void> runAction(String action) async {
@@ -41,6 +51,8 @@ Future<void> runAction(String action) async {
       await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => FilesScreen(host: host)));
     case 'terminal':
       await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => TerminalScreen(host: host)));
+    case 'daq':
+      await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => WebDaqScreen(host: host)));
   }
 }
 
@@ -78,24 +90,42 @@ Future<void> startMobileShortcuts() async {
       _fromWidget(await HomeWidget.initiallyLaunchedFromHomeWidget());
     } catch (_) {}
   }
+  var last = '';
   Future<void> publish() async {
-    try {
-      await qa.setShortcutItems([for (final f in favourites(4)) ShortcutItem(type: f.action, localizedTitle: f.title)]);
-    } catch (_) {}
+    final items = jsonEncode([
+      for (final f in favourites(6)) {'t': f.title, 'a': f.action},
+    ]);
+    final lines = daqLines();
+    // The time of the oldest reading: the widget is only as fresh as that.
+    final at = App.i.daq.values.map((s) => s.at).fold<DateTime?>(null, (a, b) => a == null || b.isBefore(a) ? b : a);
+    final now = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    // The widget stays as it is when the app is closed: say when it was read,
+    // with the date when not today.
+    final when = at == null
+        ? ''
+        : '${at.year == now.year && at.month == now.month && at.day == now.day ? '' : '${at.year}-${two(at.month)}-${two(at.day)} '}'
+              '${two(at.hour)}:${two(at.minute)}';
+    final state = lines.isEmpty || at == null ? '' : '${lines.take(3).map((l) => l.text).join('\n')}\nRead $when';
+    // Only when something shown changed (sync progress changes often).
+    if ('$items$state' == last) return;
+    final itemsChanged = !last.startsWith(items);
+    last = '$items$state';
+    if (itemsChanged) {
+      try {
+        await qa.setShortcutItems([for (final f in favourites(4)) ShortcutItem(type: f.action, localizedTitle: f.title)]);
+      } catch (_) {}
+    }
     if (!Platform.isAndroid) return;
     try {
-      await HomeWidget.saveWidgetData<String>(
-        'items',
-        jsonEncode([
-          for (final f in favourites(6)) {'t': f.title, 'a': f.action},
-        ]),
-      );
+      await HomeWidget.saveWidgetData<String>('items', items);
+      await HomeWidget.saveWidgetData<String>('state', state);
       await HomeWidget.updateWidget(qualifiedAndroidName: 'io.github.skowrons94.bellotti_connect.ShortcutsWidget');
     } catch (_) {}
   }
 
   await publish();
-  App.i.store.changes.listen((_) => publish());
+  App.i.changes.listen((_) => publish());
 }
 
 void _fromWidget(Uri? uri) {

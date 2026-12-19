@@ -246,6 +246,7 @@ class _HostEditScreenState extends State<HostEditScreen> {
       notes: _notes.text.trim(),
       startPath: _start.text.trim(),
       builtIn: _h.builtIn,
+      shell: _h.shell,
       folders: [for (final f in _h.folders) Folder(label: f.label, path: f.path)],
       forwards: [
         for (final f in _forwards)

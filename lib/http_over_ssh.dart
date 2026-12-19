@@ -41,42 +41,102 @@ Future<HttpReply> httpGet(
   String host = 'localhost',
   Map<String, String> headers = const {},
   Duration timeout = const Duration(seconds: 20),
+  int limit = maxReply,
+}) => httpRequest(open, 'GET', path, host: host, headers: headers, timeout: timeout, limit: limit);
+
+/// One request; [body] is sent with its Content-Length (and [headers] should
+/// name its Content-Type).
+Future<HttpReply> httpRequest(
+  ChannelOpener open,
+  String method,
+  String path, {
+  List<int>? body,
+  String host = 'localhost',
+  Map<String, String> headers = const {},
+  Duration timeout = const Duration(seconds: 20),
+  int limit = maxReply,
 }) async {
-  if (!path.startsWith('/') || path.contains(RegExp(r'[\r\n ]'))) throw HttpError('Bad path: $path');
+  if (!path.startsWith('/') || path.contains(RegExp(r'[\x00-\x20\x7f]'))) throw HttpError('Bad path: $path');
+  if (!RegExp(r'^[A-Z]+$').hasMatch(method)) throw HttpError('Bad method: $method');
+  // Checked before a channel is opened, so a bad value never leaks one.
+  headers.forEach((k, v) {
+    if (!RegExp(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$").hasMatch(k) || v.contains(RegExp(r'[\x00-\x08\x0a-\x1f\x7f]'))) {
+      throw HttpError('Bad header $k (a pasted token with a line break?)');
+    }
+  });
+  final head = StringBuffer()
+    ..write('$method $path HTTP/1.1\r\n')
+    ..write('Host: $host\r\n')
+    ..write('Accept: application/json\r\n')
+    ..write('Accept-Encoding: identity\r\n')
+    ..write('Connection: close\r\n');
+  headers.forEach((k, v) => head.write('$k: $v\r\n'));
+  if (body != null) head.write('Content-Length: ${body.length}\r\n');
+  head.write('\r\n');
+
   final SSHSocket ch;
   try {
     ch = await open().timeout(timeout);
   } on TimeoutException {
     throw HttpError('The web server does not answer.');
   }
-  final head = StringBuffer()
-    ..write('GET $path HTTP/1.1\r\n')
-    ..write('Host: $host\r\n')
-    ..write('Accept: application/json\r\n')
-    ..write('Accept-Encoding: identity\r\n')
-    ..write('Connection: close\r\n');
-  headers.forEach((k, v) {
-    if (k.contains(RegExp(r'[\r\n:]')) || v.contains(RegExp(r'[\r\n]'))) throw HttpError('Bad header $k');
-    head.write('$k: $v\r\n');
-  });
-  head.write('\r\n');
   final data = BytesBuilder(copy: false);
+  final done = Completer<void>();
+  StreamSubscription<Uint8List>? sub;
   try {
     ch.sink.add(utf8.encode(head.toString()));
-    await ch.stream
-        .map((chunk) {
-          data.add(chunk);
-          if (data.length > maxReply) throw HttpError('The reply is too large.');
-          return null;
-        })
-        .drain<void>()
-        .timeout(timeout);
+    if (body != null && body.isNotEmpty) ch.sink.add(body);
+    final seen = _Progress();
+    sub = ch.stream.listen(
+      (chunk) {
+        data.add(chunk);
+        if (data.length > limit) {
+          if (!done.isCompleted) done.completeError(HttpError('The reply is too large.'));
+        } else if (seen.complete(chunk, data) && !done.isCompleted) {
+          done.complete(); // a server that keeps the connection open
+        }
+      },
+      onError: (Object e) {
+        if (!done.isCompleted) done.completeError(HttpError('The connection broke: $e'));
+      },
+      onDone: () {
+        if (!done.isCompleted) done.complete();
+      },
+    );
+    await done.future.timeout(timeout);
   } on TimeoutException {
     throw HttpError('The web server took too long to answer.');
   } finally {
+    await sub?.cancel();
     ch.destroy();
   }
   return parseReply(data.takeBytes());
+}
+
+/// Whether the reply read so far is whole (by its length or last chunk),
+/// looking only at what is new each time.
+class _Progress {
+  int? _bodyStart;
+  int? _length;
+  bool _chunked = false;
+  final _tail = <int>[];
+
+  bool complete(Uint8List chunk, BytesBuilder all) {
+    _tail.addAll(chunk.length > 5 ? chunk.sublist(chunk.length - 5) : chunk);
+    if (_tail.length > 5) _tail.removeRange(0, _tail.length - 5);
+    if (_bodyStart == null) {
+      final raw = all.toBytes(); // only until the head is in: it is short
+      final end = _find(raw, const [13, 10, 13, 10]);
+      if (end < 0) return false;
+      _bodyStart = end + 4;
+      final head = latin1.decode(raw.sublist(0, end)).toLowerCase();
+      _chunked = head.contains('transfer-encoding: chunked');
+      final len = RegExp(r'\r\ncontent-length:\s*(\d+)').firstMatch(head);
+      _length = len == null ? null : int.parse(len.group(1)!);
+    }
+    if (_chunked) return _tail.length == 5 && _tail[0] == 48 && _tail[1] == 13 && _tail[2] == 10 && _tail[3] == 13 && _tail[4] == 10;
+    return _length != null && all.length - _bodyStart! >= _length!;
+  }
 }
 
 /// A complete HTTP/1.1 reply (the connection was closed after it).
@@ -96,7 +156,7 @@ HttpReply parseReply(Uint8List raw) {
     body = _unchunk(body);
   } else if (headers['content-length'] != null) {
     final n = int.tryParse(headers['content-length']!);
-    if (n == null || n > body.length) throw HttpError('The answer was cut short.');
+    if (n == null || n < 0 || n > body.length) throw HttpError('The answer was cut short.');
     body = Uint8List.sublistView(body, 0, n);
   }
   if ((headers['content-encoding'] ?? '').toLowerCase() == 'gzip') {
@@ -112,7 +172,7 @@ Uint8List _unchunk(Uint8List b) {
     final eol = _find(b, const [13, 10], i);
     if (eol < 0) throw HttpError('The answer was cut short.');
     final size = int.tryParse(latin1.decode(b.sublist(i, eol)).split(';').first.trim(), radix: 16);
-    if (size == null) throw HttpError('Bad chunked answer.');
+    if (size == null || size < 0) throw HttpError('Bad chunked answer.');
     if (size == 0) return out.takeBytes();
     final start = eol + 2;
     if (start + size > b.length) throw HttpError('The answer was cut short.');

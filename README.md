@@ -1,8 +1,9 @@
 # Bellotti Connect
 
 Connect to the computers of the Bellotti (IBF) network with a click: open a
-terminal, browse and copy files, and open WebDAQ, Grafana and other pages
-through SSH tunnels. No `ssh` commands, no config files. Runs on Windows,
+terminal, browse and copy files, open WebDAQ, Grafana and other pages
+through SSH tunnels, see every DAQ's state and logbook, and copy run folders
+to the LUNA drives. No `ssh` commands, no config files. Runs on Windows,
 macOS, Linux, Android and iOS.
 
 ## Install
@@ -42,6 +43,49 @@ browser. A running tunnel shows its local port; tap again to reopen the page,
 or stop it from the list at the top. On phones, tunnels stop when the app is
 closed.
 
+**Status** (on a computer with WebDAQ) shows the run, the rates, the beam
+current and charge, alarms, slow control and the open problems, read again
+every 10 s. **Logbook** lists the entries and runs, with search, pictures and
+threads; **Write** adds an entry, with photos or files. The first time, paste
+your WebDAQ API token (WebDAQ → Settings → My account → API tokens): a
+read-only one shows everything, writing entries needs one that may write.
+The token stays in the system keychain. **Overview** (top bar) shows every
+WebDAQ at once; the state read last also appears at the top of the list, in
+the tray menu and on the Android widget.
+
+**Sync runs** (top bar) copies a DAQ's data to a drive, for example from
+*12C+12C DAQ* to *LUNA login* (luna03, luna04). A sync copies:
+- the runs folder (one folder per run),
+- other folders, entry by entry (for example the ROOT files),
+- single files (for example a database).
+
+**From WebDAQ** fills in the runs and ROOT folders from the DAQ's own
+WebDAQ settings. Each goes into its own folder at the destination (`data/`,
+`root/`).
+
+The list shows every run or file as new, copied, or with files missing.
+Choose one, several or all new ones and press **Copy**. It works this way:
+- Only what is missing is sent, so a sync can be repeated at any time.
+- The DAQ's files are only read.
+- At the destination nothing is deleted or replaced. A file that is there
+  and differs is shown as such and left alone.
+- A copy is renamed into place only once complete, and only if the source
+  did not change meanwhile.
+- The run being taken cannot be chosen. When the DAQ's state is not known,
+  the newest run is not chosen by itself.
+
+A DAQ is never a destination. A sync can also repeat every 10, 30 or 60
+minutes while the app is open and both computers are connected.
+
+The data pass through the device running the app, so for large runs use a
+computer at the lab or on the INFN network.
+
+**Remote desktop**: *Remote Desktop*, *NoMachine* and *VNC* buttons open a
+tunnel and the desktop program (Windows App or mstsc for RDP, the NoMachine
+client, a VNC viewer). If no program takes the link, the address
+(`127.0.0.1:port`) is copied for it. The 12C+12C Windows PC has no SSH: its
+card has only these buttons, through *Bellotti data*.
+
 **Add a computer** with **Add computer**: its address, your user name, and
 the computer it is reached through (e.g. *Bellotti data*). Add buttons for
 its web pages under *Buttons*: the remote port, and the address to open
@@ -78,6 +122,8 @@ and the computers someone added themselves stay.
   computer's key is shown on the first connection and checked on every later
   one. A changed key stops the connection.
 - Tunnels listen on this device only (127.0.0.1), as `ssh -L` does.
+- WebDAQ is read inside the SSH connection: no port is opened, and the API
+  token never leaves it. The app writes only logbook entries there.
 
 ## Build
 
@@ -85,4 +131,7 @@ Flutter 3.50 (`flutter pub get`, `flutter run`). Linux builds and tests
 need clang, GTK 3, X11 and Xi development files (the tray plug-in builds
 native code). Each push to `main` builds
 all five platforms in GitHub Actions; a tag `v*` publishes them as a release.
-`tool/live_check.dart` tests the SSH layer against the real hosts.
+`tool/live_check.dart` tests the SSH layer against the real hosts,
+`tool/webdaq_check.dart` reads a WebDAQ, `tool/sync_check.dart` syncs runs
+between two hosts, and `tool/screenshots_test.dart` renders the screens with
+real data.

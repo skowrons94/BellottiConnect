@@ -84,7 +84,7 @@ void main() {
     expect((s.boardCount, s.boardsFailed), (2, 1));
     expect((s.current, s.charge, s.currentConnected), (1.5, 123.4, true));
     expect(s.alarms.single.title, 'Beamline pressure high');
-    expect((s.checks, s.problems.single), ('warn', 'Disk: 5% free'));
+    expect((s.checks, s.problems.single), ('warn', 'Disk'));
     expect(s.openEntries.single.subject, 'Gauge 2 noisy');
     // An older WebDAQ without slow control: only that part is missing.
     expect(s.gaps.keys, ['slow control']);
@@ -118,6 +118,15 @@ void main() {
     expect((await d.timeline(before: p1.next)).next, isNull);
     final e = await d.entry('e1');
     expect(e.thread.map((t) => t.id), ['e2']);
+  });
+
+  test('readings with their unit, or their words', () {
+    expect(readingText({'value': 998.2, 'unit': 'mbar'}), '998.2 mbar');
+    expect(readingText({'value': 2.1e-6, 'unit': 'mbar'}), '2.10e-6 mbar');
+    expect(readingText({'value': 295.0, 'unit': 'K'}), '295 K');
+    expect(readingText({'value': 0.01, 'unit': 'mbar', 'text': 'above the range'}), 'above the range');
+    expect(readingText({'value': 'Closed', 'unit': ''}), 'Closed');
+    expect(readingText({'value': 12.25, 'unit': 'Hz'}), '12.25 Hz');
   });
 
   test('numbers read well', () {

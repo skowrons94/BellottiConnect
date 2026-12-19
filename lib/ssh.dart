@@ -335,15 +335,25 @@ class Tunnels {
   }
 
   Future<Tunnel> _start(Host host, Forward f) async {
-    final client = await connections.client(host);
+    // A computer without SSH: the tunnel starts at the one it is reached
+    // through and goes to its address.
+    var via = host;
+    var remote = f.remoteHost;
+    if (!host.shell) {
+      final jump = host.jump == null ? null : connections.hosts()[host.jump];
+      if (jump == null) throw ConnectError('${host.name}: it has no SSH and no computer to reach it through.');
+      via = jump;
+      if (remote == 'localhost' || remote == '127.0.0.1') remote = host.hostname;
+    }
+    final client = await connections.client(via);
     SSHPortForward pf;
     String? note;
     try {
-      pf = await client.forwardLocalPort(f.remoteHost, f.remotePort, bindPort: f.localPort == 0 ? null : f.localPort);
+      pf = await client.forwardLocalPort(remote, f.remotePort, bindPort: f.localPort == 0 ? null : f.localPort);
     } on SocketException {
       if (f.localPort == 0) rethrow;
       // Something on this device already uses the port: take any free one.
-      pf = await client.forwardLocalPort(f.remoteHost, f.remotePort);
+      pf = await client.forwardLocalPort(remote, f.remotePort);
       note = 'Port ${f.localPort} is busy on this device; using ${pf.port}.';
     }
     final t = Tunnel(host, f, pf, note);

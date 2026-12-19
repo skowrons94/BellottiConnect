@@ -8,7 +8,9 @@ import 'package:material_ui/material_ui.dart';
 import 'model.dart';
 import 'ssh.dart';
 import 'store.dart';
+import 'syncs.dart';
 import 'transfer.dart';
+import 'webdaq.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
 final messengerKey = GlobalKey<ScaffoldMessengerState>();
@@ -22,12 +24,43 @@ class App {
       prompter: DialogPrompter(),
     );
     tunnels = Tunnels(connections);
+    syncs = Syncs(
+      sftp: (id) {
+        final h = store.byId[id];
+        if (h == null) throw StateError('"$id" is no longer in the list.');
+        return connections.sftp(h);
+      },
+      connected: connections.isConnected,
+      load: () => store.prefs['syncs'] as List?,
+      save: (l) => store.setPref('syncs', l),
+      takingRun: (id) {
+        final s = daq[id];
+        // Only a fresh reading: an old one could name a run long finished.
+        if (s == null || DateTime.now().difference(s.at).inMinutes >= 15) return (known: false, run: null);
+        return (known: true, run: s.running ? s.run : null);
+      },
+      isDaq: (id) => store.byId[id]?.forwards.any((f) => f.label.toLowerCase() == 'webdaq') ?? false,
+      sameMachine: (a, b) {
+        final x = store.byId[a], y = store.byId[b];
+        return a == b || (x != null && y != null && x.hostname.toLowerCase() == y.hostname.toLowerCase() && x.port == y.port);
+      },
+    )..start();
   }
   static late App i;
   final AppStore store;
   late final Connections connections;
   late final Tunnels tunnels;
   final transfers = Transfers();
+  late final Syncs syncs;
+
+  /// The last status read from each WebDAQ (by host id), for the home
+  /// screen, the tray, the widget and the syncs.
+  final daq = <String, Status>{};
+  final _daqChanges = StreamController<void>.broadcast();
+  void noteStatus(String hostId, Status s) {
+    daq[hostId] = s;
+    _daqChanges.add(null);
+  }
 
   /// What is being waited for (shown as a banner), or null.
   final busy = ValueNotifier<String?>(null);
@@ -46,7 +79,8 @@ class App {
   static void initWith(AppStore store) => i = App._(store);
 
   /// Fires on any change the home screen shows.
-  Stream<void> get changes => StreamGroupLite.merge([store.changes, connections.changes, tunnels.changes]);
+  Stream<void> get changes =>
+      StreamGroupLite.merge([store.changes, connections.changes, tunnels.changes, syncs.changes, _daqChanges.stream]);
 }
 
 /// A tiny stream merge (no extra package).

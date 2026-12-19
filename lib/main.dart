@@ -4,6 +4,7 @@ import 'app.dart';
 import 'desktop.dart';
 import 'shortcuts.dart';
 import 'ui/home.dart';
+import 'ui/webdaq_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -11,6 +12,7 @@ Future<void> main() async {
   runApp(const BellottiConnect());
   await Desktop.i.start();
   await startMobileShortcuts();
+  startDaqWatch();
 }
 
 const seed = Color(0xFF1F6F8B);

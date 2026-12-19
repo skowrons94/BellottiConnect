@@ -3,14 +3,19 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:home_widget/home_widget.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:url_launcher/url_launcher_string.dart';
 
 import '../app.dart';
 import '../model.dart';
 import '../ssh.dart';
 import '../store.dart';
+import '../webdaq.dart';
 import 'files.dart';
 import 'host_edit.dart';
+import 'sync_screen.dart';
 import 'terminal.dart';
 import 'webdaq_screen.dart';
 
@@ -30,6 +35,11 @@ class HomeScreen extends StatelessWidget {
         title: const Text('Bellotti Connect'),
         actions: [
           IconButton(
+            tooltip: 'Sync runs',
+            icon: const Icon(Icons.sync),
+            onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SyncsScreen())),
+          ),
+          IconButton(
             tooltip: 'Overview',
             icon: const Icon(Icons.space_dashboard_outlined),
             onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const OverviewScreen())),
@@ -38,7 +48,7 @@ class HomeScreen extends StatelessWidget {
             onSelected: (v) => _menu(context, v),
             itemBuilder: (_) => [
               const PopupMenuItem(value: 'disconnect', child: Text('Disconnect all')),
-              const PopupMenuItem(value: 'forget', child: Text('Forget saved passwords')),
+              const PopupMenuItem(value: 'forget', child: Text('Forget saved passwords (not tokens)')),
               if (Platform.isAndroid)
                 const PopupMenuItem(value: 'widget', child: Text('Add a widget to the home screen')),
               const PopupMenuDivider(),
@@ -88,6 +98,7 @@ class HomeScreen extends StatelessWidget {
                     return ListView(
                       padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
                       children: [
+                        if (app.daq.isNotEmpty || app.syncs.jobs.any((j) => j.running)) const _DaqCard(),
                         if (tunnels.isNotEmpty) _TunnelsCard(tunnels: tunnels),
                         for (final g in groups.entries) ...[
                           Padding(
@@ -152,6 +163,33 @@ class HomeScreen extends StatelessWidget {
 Future<void> editHost(BuildContext context, Host? h) =>
     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => HostEditScreen(host: h)));
 
+/// The program a remote-desktop link opens, by its scheme.
+const desktopApps = {'rdp': 'Remote Desktop', 'nx': 'NoMachine', 'vnc': 'a VNC viewer'};
+
+/// Opens a remote desktop on the local end of a tunnel: RDP through a .rdp
+/// file on a computer (what mstsc, Windows App and Remmina open) and the
+/// rdp:// link on a phone; NoMachine and VNC through their links. If nothing
+/// takes it, the address is copied for the program.
+Future<void> openDesktop(String url, int port) async {
+  final scheme = url.substring(0, url.indexOf(':'));
+  final app = desktopApps[scheme] ?? scheme;
+  var opened = false;
+  try {
+    if (scheme == 'rdp' && !isMobile) {
+      final dir = await getTemporaryDirectory();
+      final f = File(p.join(dir.path, 'bellotti-$port.rdp'));
+      await f.writeAsString('full address:s:127.0.0.1:$port\r\nprompt for credentials:i:1\r\n');
+      opened = await launchUrl(Uri.file(f.path));
+    } else {
+      opened = await launchUrlString(url, mode: LaunchMode.externalApplication);
+    }
+  } catch (_) {}
+  if (!opened) {
+    await Clipboard.setData(ClipboardData(text: '127.0.0.1:$port'));
+    toast('Open $app and connect to 127.0.0.1:$port (copied).');
+  }
+}
+
 Future<void> openUrl(String url) async {
   if (url.isEmpty) return;
   // iOS suspends an app in the background, and its tunnels with it: open
@@ -168,16 +206,71 @@ Future<void> useForward(BuildContext context, Host h, Forward f) async {
   final app = App.i;
   final running = app.tunnels.find(h, f);
   if (running != null) {
-    await openUrl(running.url);
+    if (desktopApps.keys.any((k) => running.url.startsWith('$k:'))) {
+      await openDesktop(running.url, running.localPort);
+    } else {
+      await openUrl(running.url);
+    }
     return;
   }
   final t = await withHost(context, h, () => app.tunnels.start(h, f), what: 'Opening ${f.label} on ${h.name}…');
   if (t == null) return;
   if (t.note != null) toast(t.note!);
-  if (t.url.isNotEmpty) {
+  if (desktopApps.keys.any((k) => t.url.startsWith('$k:'))) {
+    await openDesktop(t.url, t.localPort);
+  } else if (t.url.isNotEmpty) {
     await openUrl(t.url);
   } else {
     toast('${f.label}: localhost:${t.localPort}');
+  }
+}
+
+/// The DAQs read last (each a line, a tap opens it) and the syncs copying.
+class _DaqCard extends StatelessWidget {
+  const _DaqCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final app = App.i;
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    final rows = <Widget>[];
+    for (final e in app.daq.entries) {
+      final h = app.store.byId[e.key];
+      if (h == null) continue;
+      final s = e.value;
+      final alarms = s.alarms.any((a) => !a.acknowledged) || s.boardsFailed > 0;
+      final old = DateTime.now().difference(s.at).inMinutes >= 2;
+      rows.add(
+        ListTile(
+          dense: true,
+          leading: Icon(
+            s.running ? Icons.play_circle : Icons.pause_circle_outline,
+            color: alarms ? Colors.red.shade400 : (s.running ? const Color(0xFF2EB872) : muted),
+          ),
+          title: Text(h.name),
+          subtitle: Text(
+            '${shortLine(s)}${old ? ' · read ${s.at.hour.toString().padLeft(2, '0')}:${s.at.minute.toString().padLeft(2, '0')}' : ''}',
+          ),
+          onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => WebDaqScreen(host: h))),
+        ),
+      );
+    }
+    for (final j in app.syncs.jobs.where((j) => j.running)) {
+      final pr = j.progress;
+      rows.add(
+        ListTile(
+          dense: true,
+          leading: const Icon(Icons.sync),
+          title: Text(j.pair.name),
+          subtitle: LinearProgressIndicator(value: pr.bytesTotal > 0 ? pr.bytesDone / pr.bytesTotal : null),
+          onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => SyncRunsScreen(pair: j.pair))),
+        ),
+      );
+    }
+    return Card(
+      margin: const EdgeInsets.only(top: 4, bottom: 8),
+      child: Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Column(children: rows)),
+    );
   }
 }
 
@@ -254,7 +347,7 @@ class HostCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                _HostIcon(connected: connected, scheme: scheme),
+                _HostIcon(connected: connected, scheme: scheme, desktop: !h.shell),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -272,14 +365,19 @@ class HostCard extends StatelessWidget {
                 PopupMenuButton<String>(
                   onSelected: (v) => _menu(context, v),
                   itemBuilder: (_) => [
-                    if (!connected) const PopupMenuItem(value: 'connect', child: Text('Connect')),
-                    if (connected) const PopupMenuItem(value: 'disconnect', child: Text('Disconnect')),
-                    PopupMenuItem(value: 'edit', child: Text(h.builtIn ? 'Login' : 'Edit')),
-                    const PopupMenuItem(value: 'command', child: Text('Copy ssh command')),
-                    const PopupMenuItem(value: 'password', child: Text('Forget password')),
-                    if (!app.store.knownHosts.isBuiltIn(h.id))
-                      const PopupMenuItem(value: 'hostkey', child: Text('Forget host key')),
-                    if (!h.builtIn) const PopupMenuItem(value: 'delete', child: Text('Delete')),
+                    if (h.shell) ...[
+                      if (!connected) const PopupMenuItem(value: 'connect', child: Text('Connect')),
+                      if (connected) const PopupMenuItem(value: 'disconnect', child: Text('Disconnect')),
+                      PopupMenuItem(value: 'edit', child: Text(h.builtIn ? 'Login' : 'Edit')),
+                      const PopupMenuItem(value: 'command', child: Text('Copy ssh command')),
+                      const PopupMenuItem(value: 'password', child: Text('Forget password')),
+                      if (!app.store.knownHosts.isBuiltIn(h.id))
+                        const PopupMenuItem(value: 'hostkey', child: Text('Forget host key')),
+                    ],
+                    if (!h.builtIn) ...[
+                      if (!h.shell) const PopupMenuItem(value: 'edit', child: Text('Edit')),
+                      const PopupMenuItem(value: 'delete', child: Text('Delete')),
+                    ],
                   ],
                 ),
               ],
@@ -289,18 +387,20 @@ class HostCard extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               children: [
-                FilledButton.tonalIcon(
-                  icon: const Icon(Icons.folder_outlined, size: 18),
-                  label: const Text('Files'),
-                  onPressed: () =>
-                      Navigator.push(context, MaterialPageRoute<void>(builder: (_) => FilesScreen(host: h))),
-                ),
-                FilledButton.tonalIcon(
-                  icon: const Icon(Icons.terminal, size: 18),
-                  label: const Text('Terminal'),
-                  onPressed: () =>
-                      Navigator.push(context, MaterialPageRoute<void>(builder: (_) => TerminalScreen(host: h))),
-                ),
+                if (h.shell) ...[
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.folder_outlined, size: 18),
+                    label: const Text('Files'),
+                    onPressed: () =>
+                        Navigator.push(context, MaterialPageRoute<void>(builder: (_) => FilesScreen(host: h))),
+                  ),
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.terminal, size: 18),
+                    label: const Text('Terminal'),
+                    onPressed: () =>
+                        Navigator.push(context, MaterialPageRoute<void>(builder: (_) => TerminalScreen(host: h))),
+                  ),
+                ],
                 if (webdaqForward(h) != null)
                   FilledButton.tonalIcon(
                     icon: const Icon(Icons.monitor_heart_outlined, size: 18),
@@ -388,22 +488,28 @@ class _ForwardButton extends StatelessWidget {
     final label = on ? '${forward.label} :${tunnel!.localPort}' : forward.label;
     return on
         ? FilledButton.icon(
-            icon: const Icon(Icons.open_in_new, size: 18),
+            icon: Icon(_isDesktop(forward) ? Icons.desktop_windows_outlined : Icons.open_in_new, size: 18),
             label: Text(label),
             onPressed: () => useForward(context, host, forward),
           )
         : OutlinedButton.icon(
-            icon: Icon(forward.url.isEmpty ? Icons.swap_horiz : Icons.language, size: 18),
+            icon: Icon(
+              _isDesktop(forward) ? Icons.desktop_windows_outlined : (forward.url.isEmpty ? Icons.swap_horiz : Icons.language),
+              size: 18,
+            ),
             label: Text(label),
             onPressed: () => useForward(context, host, forward),
           );
   }
 }
 
+bool _isDesktop(Forward f) => desktopApps.keys.any((k) => f.url.startsWith('$k:'));
+
 /// A computer, tinted when connected, with a green dot.
 class _HostIcon extends StatelessWidget {
-  const _HostIcon({required this.connected, required this.scheme});
+  const _HostIcon({required this.connected, required this.scheme, this.desktop = false});
   final bool connected;
+  final bool desktop;
   final ColorScheme scheme;
 
   @override
@@ -420,7 +526,7 @@ class _HostIcon extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
           ),
           child: Icon(
-            Icons.dns_outlined,
+            desktop ? Icons.desktop_windows_outlined : Icons.dns_outlined,
             size: 22,
             color: connected ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
           ),

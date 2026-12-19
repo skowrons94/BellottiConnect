@@ -131,9 +131,15 @@ class AppStore {
     _changes.add(null);
   });
 
-  Future<void> setPref(String key, Object? value) async {
+  /// Writes the preferences (with the syncs) as the host list: one write at
+  /// a time, through a temporary file, so a crash never leaves half a file.
+  Future<void> setPref(String key, Object? value) {
     prefs[key] = value;
-    await _prefsFile.writeAsString(jsonEncode(prefs));
+    return _saving = _saving.catchError((_) {}).then((_) async {
+      final tmp = File('${_prefsFile.path}.tmp');
+      await tmp.writeAsString(jsonEncode(prefs));
+      await tmp.rename(_prefsFile.path);
+    });
   }
 
   Future<void> upsert(Host h) async {

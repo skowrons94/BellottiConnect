@@ -1,0 +1,237 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import '../app.dart';
+import '../model.dart';
+import '../store.dart';
+import 'webdaq_screen.dart';
+
+/// A new logbook entry, with photos or files, written with the person's
+/// token (one that may write).
+class WriteEntryScreen extends StatefulWidget {
+  const WriteEntryScreen({super.key, required this.host});
+  final Host host;
+  @override
+  State<WriteEntryScreen> createState() => _WriteEntryScreenState();
+}
+
+class _WriteEntryScreenState extends State<WriteEntryScreen> {
+  final _subject = TextEditingController();
+  final _text = TextEditingController();
+  final _run = TextEditingController();
+  final _tags = TextEditingController();
+  List<(String, String)> _types = [];
+  String? _type;
+  final _files = <(String name, Uint8List bytes)>[];
+  bool _sending = false;
+
+  /// The entry once written, and the files attached to it: a second Send
+  /// (after a slow answer) attaches only the rest, never a second entry.
+  String? _id;
+  final _attached = <int>{};
+
+  @override
+  void initState() {
+    super.initState();
+    // The run going now, from a fresh reading only.
+    final s = App.i.daq[widget.host.id];
+    if (s != null && s.running && s.run != null && DateTime.now().difference(s.at).inMinutes < 15) _run.text = '${s.run}';
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadTypes());
+  }
+
+  Future<void> _loadTypes() async {
+    final t = await withWebDaq(context, widget.host, (d) => d.types());
+    if (!mounted || t == null || t.isEmpty) return;
+    setState(() {
+      _types = t;
+      _type = t.any((x) => x.$1 == 'note') ? 'note' : t.first.$1;
+    });
+  }
+
+  Future<void> _photo(ImageSource source) async {
+    try {
+      final picked = source == ImageSource.camera
+          ? [?await ImagePicker().pickImage(source: source, imageQuality: 85, maxWidth: 2400)]
+          : await ImagePicker().pickMultiImage(imageQuality: 85, maxWidth: 2400);
+      for (final x in picked) {
+        final b = await x.readAsBytes();
+        if (mounted) setState(() => _files.add((x.name, b)));
+      }
+    } catch (e) {
+      toast('$e', error: true);
+    }
+  }
+
+  Future<void> _file() async {
+    try {
+      for (final f in await FilePicker.pickFiles(dialogTitle: 'Attach')) {
+        // A file the system only hands out as a stream (Android): its xFile.
+        final b = f.path != null ? await File(f.path!).readAsBytes() : await f.xFile.readAsBytes();
+        if (mounted) setState(() => _files.add((f.name, b)));
+      }
+    } catch (e) {
+      toast('$e', error: true);
+    }
+  }
+
+  Future<void> _send() async {
+    if (_subject.text.trim().isEmpty && _text.text.trim().isEmpty) {
+      toast('Write a subject or a text.', error: true);
+      return;
+    }
+    final run = _run.text.trim().isEmpty ? null : int.tryParse(_run.text.trim());
+    if (_run.text.trim().isNotEmpty && run == null) {
+      toast('The run is a number.', error: true);
+      return;
+    }
+    setState(() => _sending = true);
+    final failed = <String>[];
+    final ok = await withWebDaq(context, widget.host, (d) async {
+      _id ??= await d.write(
+        type: _type ?? 'note',
+        subject: _subject.text.trim(),
+        text: _text.text.trim(),
+        run: run,
+        tags: [for (final t in _tags.text.split(',')) if (t.trim().isNotEmpty) t.trim()],
+      );
+      for (final (i, (name, bytes)) in _files.indexed) {
+        if (_attached.contains(i)) continue;
+        try {
+          await d.attach(_id!, name, bytes);
+          _attached.add(i);
+        } catch (e) {
+          failed.add('$name ($e)');
+        }
+      }
+      return true;
+    });
+    if (!mounted) return;
+    setState(() => _sending = false);
+    if (ok != true) return;
+    if (failed.isNotEmpty) {
+      toast('Written, but not attached: ${failed.join(', ')}. Send again to retry them.', error: true);
+      return;
+    }
+    toast('Written.');
+    _done = true;
+    Navigator.pop(context, true);
+  }
+
+  bool _done = false;
+  bool get _typed => _subject.text.trim().isNotEmpty || _text.text.trim().isNotEmpty || _files.isNotEmpty;
+
+  @override
+  void dispose() {
+    for (final c in [_subject, _text, _run, _tags]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: _done || !_typed || _id != null,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        if (await confirm(context, 'Discard this entry?', 'What you wrote is not sent.', ok: 'Discard') && context.mounted) {
+          _done = true;
+          Navigator.pop(context);
+        }
+      },
+      child: Scaffold(
+      appBar: AppBar(
+        title: const Text('New entry'),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: FilledButton(onPressed: _sending ? null : _send, child: Text(_sending ? 'Sending…' : 'Send')),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (_types.isNotEmpty)
+            DropdownButtonFormField<String>(
+              initialValue: _type,
+              decoration: const InputDecoration(labelText: 'Type'),
+              items: [for (final (v, l) in _types) DropdownMenuItem(value: v, child: Text(l))],
+              onChanged: (v) => setState(() => _type = v),
+            ),
+          const SizedBox(height: 12),
+          TextField(controller: _subject, decoration: const InputDecoration(labelText: 'Subject'), textCapitalization: TextCapitalization.sentences),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _text,
+            minLines: 5,
+            maxLines: 14,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(labelText: 'Text', alignLabelWithHint: true),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(controller: _run, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Run')),
+              ),
+              const SizedBox(width: 12),
+              Expanded(flex: 2, child: TextField(controller: _tags, decoration: const InputDecoration(labelText: 'Tags, comma separated'))),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (isMobile)
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.photo_camera_outlined, size: 18),
+                  label: const Text('Camera'),
+                  onPressed: _sending ? null : () => _photo(ImageSource.camera),
+                ),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.photo_library_outlined, size: 18),
+                label: const Text('Photos'),
+                onPressed: _sending ? null : () => _photo(ImageSource.gallery),
+              ),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.attach_file, size: 18),
+                label: const Text('File'),
+                onPressed: _sending ? null : _file,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          for (final (i, (name, bytes)) in _files.indexed)
+            Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                leading: _isImage(name)
+                    ? ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: Image.memory(bytes, width: 48, height: 48, fit: BoxFit.cover, cacheWidth: 96),
+                      )
+                    : const Icon(Icons.insert_drive_file_outlined),
+                title: Text(name, overflow: TextOverflow.ellipsis),
+                subtitle: Text('${(bytes.length / 1024).ceil()} kB'),
+                trailing: IconButton(
+                  tooltip: 'Remove',
+                  icon: const Icon(Icons.close),
+                  onPressed: _sending ? null : () => setState(() => _files.removeAt(i)),
+                ),
+              ),
+            ),
+        ],
+      ),
+    ),
+    );
+  }
+}
+
+bool _isImage(String name) => const {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic'}.contains(p.extension(name).toLowerCase());

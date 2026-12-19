@@ -1,9 +1,11 @@
 /// Reads a WebDAQ (run, rates, beam current, alarms, slow control, logbook)
-/// through the SSH connection, with the person's own API token. Only GET
-/// requests: nothing on the DAQ can be changed from here. Pure Dart.
+/// through the SSH connection, with the person's own API token, and writes
+/// logbook entries. Nothing else on the DAQ is changed from here. Pure Dart.
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'http_over_ssh.dart';
@@ -16,6 +18,9 @@ class WebDaqError implements Exception {
 
   /// The token is missing, wrong, revoked or expired: ask for a new one.
   bool get badToken => status == 401 || (status == 422 && code.isEmpty);
+
+  /// The token may only read.
+  bool get readOnly => status == 403 && code == 'read_only';
   @override
   String toString() => message;
 }
@@ -25,37 +30,117 @@ class WebDaq {
   final ChannelOpener open;
   final String token;
 
-  Future<dynamic> get(String path) async {
+  Future<dynamic> get(String path) => _call('GET', path);
+
+  Future<dynamic> _call(String method, String path, {List<int>? body, String? type, Duration? timeout}) async {
     final HttpReply r;
     try {
-      r = await httpGet(open, path, headers: {'Authorization': 'Bearer $token'});
+      r = await httpRequest(
+        open,
+        method,
+        path,
+        body: body,
+        headers: {'Authorization': 'Bearer $token', 'Content-Type': ?type},
+        timeout: timeout ?? const Duration(seconds: 20),
+      );
     } on HttpError catch (e) {
       throw WebDaqError('WebDAQ: ${e.message}');
     }
-    if (r.status == 200) {
+    if (r.status == 200 || r.status == 201) {
       try {
         return r.json;
       } catch (_) {
-        throw WebDaqError('WebDAQ sent something that is not JSON.', status: 200);
+        throw WebDaqError('WebDAQ sent something that is not JSON.', status: r.status);
       }
     }
-    String message = 'WebDAQ answered ${r.status}.';
+    String? message;
     String code = '';
     try {
       final j = r.json;
       if (j is Map) {
-        message = '${j['message'] ?? j['msg'] ?? message}';
+        message = '${j['message'] ?? j['msg'] ?? ''}';
         code = '${j['code'] ?? ''}';
       }
     } catch (_) {}
-    if (r.status == 404) message = 'This WebDAQ does not have $path (an older version).';
+    if (message == null || message.isEmpty) {
+      // Not a WebDAQ answer: an older version without this page.
+      message = r.status == 404 ? 'This WebDAQ does not have $path (an older version).' : 'WebDAQ answered ${r.status}.';
+    }
     throw WebDaqError(message, status: r.status, code: code);
   }
 
   Future<Uint8List> raw(String path) async {
-    final r = await httpGet(open, path, headers: {'Authorization': 'Bearer $token'});
+    final HttpReply r;
+    try {
+      r = await httpGet(
+        open,
+        path,
+        headers: {'Authorization': 'Bearer $token'},
+        timeout: const Duration(minutes: 3),
+        limit: 64 * 1024 * 1024, // WebDAQ's attachments are smaller
+      );
+    } on HttpError catch (e) {
+      throw WebDaqError('WebDAQ: ${e.message}');
+    }
     if (r.status != 200) throw WebDaqError('WebDAQ answered ${r.status}.', status: r.status);
     return r.body;
+  }
+
+  /// Where this WebDAQ keeps its runs (raw data, one folder per run) and its
+  /// ROOT files ("" when they are in the run folders).
+  Future<({String data, String root})> folders() async {
+    final c = await get('/api/server-control');
+    final dir = c is Map ? '${c['currentDirectory'] ?? ''}' : '';
+    if (!dir.startsWith('/')) throw WebDaqError('This WebDAQ does not say where its data are.');
+    var root = '';
+    try {
+      final r = await get('/data/conversion/settings');
+      if (r is Map) root = '${r['root_dir'] ?? ''}'.trim();
+    } on WebDaqError catch (e) {
+      if (e.badToken) rethrow; // an older WebDAQ: the ROOT files are in the run folders
+    }
+    final base = dir.endsWith('/') ? dir.substring(0, dir.length - 1) : dir;
+    return (data: '$base/data', root: root);
+  }
+
+  /// The entry types: (value, label), the first being the default.
+  Future<List<(String, String)>> types() async {
+    final j = await get('/logbook/types') as Map;
+    return [
+      for (final t in (j['types'] as List? ?? const [])) ('${(t as Map)['value']}', '${t['label'] ?? t['value']}'),
+    ];
+  }
+
+  /// Writes an entry; returns its id.
+  Future<String> write({required String type, required String subject, required String text, int? run, List<String> tags = const []}) async {
+    final body = utf8.encode(jsonEncode({
+      'type': type,
+      'subject': subject,
+      'text': text,
+      'run_number': ?run,
+      if (tags.isNotEmpty) 'tags': tags,
+    }));
+    final j = await _call('POST', '/logbook/entries', body: body, type: 'application/json') as Map;
+    return '${j['id']}';
+  }
+
+  /// Attaches one file to entry [id].
+  Future<void> attach(String id, String name, List<int> bytes) async {
+    final boundary = 'bc${Random.secure().nextInt(1 << 32).toRadixString(16)}${DateTime.now().microsecondsSinceEpoch}';
+    final safe = name.replaceAll(RegExp(r'["\\\r\n]'), '_');
+    final body = BytesBuilder(copy: false)
+      ..add(utf8.encode('--$boundary\r\nContent-Disposition: form-data; name="file"; filename="$safe"; '
+          "filename*=UTF-8''${Uri.encodeComponent(name)}\r\n"
+          'Content-Type: application/octet-stream\r\n\r\n'))
+      ..add(bytes)
+      ..add(utf8.encode('\r\n--$boundary--\r\n'));
+    await _call(
+      'POST',
+      '/logbook/entries/${Uri.encodeComponent(id)}/attachments',
+      body: body.takeBytes(),
+      type: 'multipart/form-data; boundary=$boundary',
+      timeout: const Duration(minutes: 3),
+    );
   }
 
   /// Everything the status page shows. The token is checked first (/me);
@@ -125,7 +210,7 @@ class WebDaq {
         s.checks = '${d['overall'] ?? ''}';
         s.problems = [
           for (final p in (d['problems'] as List? ?? const []))
-            '${(p as Map)['title'] ?? ''}${p['summary'] != null ? ': ${p['summary']}' : ''}',
+            '${(p as Map)['title'] ?? ''}', // its title; the details are in WebDAQ
         ];
       }),
       part('slow control', () async {
@@ -231,7 +316,7 @@ class Device {
     '${j['error'] ?? ''}',
     [
       for (final r in (j['readings'] as List? ?? const []))
-        if ((r as Map)['status'] != 'no_sensor') ('${r['label'] ?? r['id']}', '${r['text'] ?? r['value'] ?? ''}', '${r['status'] ?? ''}'),
+        if ((r as Map)['status'] != 'no_sensor') ('${r['label'] ?? r['id']}', readingText(r), '${r['status'] ?? ''}'),
     ],
   );
   final String label, state, error;
@@ -322,6 +407,43 @@ class LogPage {
   LogPage(this.items, this.next);
   final List<LogItem> items;
   final String? next;
+}
+
+/// A reading as shown: its words when it has them ("above the range"),
+/// otherwise its value and unit ("2.1e-6 mbar", "295 K").
+String readingText(Map r) {
+  final text = r['text'];
+  if (text is String && text.isNotEmpty) return text;
+  final v = r['value'];
+  final unit = '${r['unit'] ?? ''}';
+  final shown = v is num ? number(v) : '${v ?? '–'}';
+  return unit.isEmpty ? shown : '$shown $unit';
+}
+
+/// Plain for ordinary sizes, scientific for very small or large ones.
+String number(num v) {
+  if (v == 0) return '0';
+  final a = v.abs();
+  if (a < 1e-2 || a >= 1e5) return v.toStringAsExponential(2).replaceFirst('e+', 'e');
+  if (v is int || v == v.roundToDouble() && a >= 100) return v.round().toString();
+  return v.toStringAsPrecision(4).replaceFirst(RegExp(r'\.?0+$'), '');
+}
+
+/// The run line, e.g. "Run 1016 · 1 h 15 min" or "Idle · next run 1016".
+String runLine(Status s) => s.running
+    ? 'Run ${s.run ?? '?'}${s.started != null ? ' · ${span(DateTime.now().difference(s.started!))}' : ''}'
+    : 'Idle${s.run != null ? ' · next run ${s.run}' : ''}';
+
+/// One line for a widget or a menu: the run, rate, current and alarms.
+String shortLine(Status s) {
+  final alarms = s.alarms.where((a) => !a.acknowledged).length;
+  return [
+    runLine(s),
+    if (s.running && s.boards.isNotEmpty) rate(s.totalRate),
+    if (s.currentConnected && s.current != null) '${s.current!.toStringAsFixed(2)} µA',
+    if (s.boardsFailed > 0) 'board error',
+    if (alarms > 0) '$alarms alarm${alarms > 1 ? 's' : ''}',
+  ].join(' · ');
 }
 
 /// "2 h 05 min", "35 s".

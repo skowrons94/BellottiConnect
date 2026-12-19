@@ -31,6 +31,12 @@ void main() {
           r.response.headers.set('content-encoding', 'gzip');
           r.response.contentLength = b.length;
           r.response.add(b);
+        case '/keepalive':
+          // Answers and keeps the connection open, ignoring "Connection: close".
+          r.response.persistentConnection = true;
+          final b = utf8.encode('{"kept":true}');
+          r.response.contentLength = b.length;
+          r.response.add(b);
         case '/slow':
           await Future<void>.delayed(const Duration(seconds: 3));
         default:
@@ -54,6 +60,20 @@ void main() {
   test('content length and gzip', () async {
     expect((await httpGet(open, '/length')).json, {'ok': true});
     expect((await httpGet(open, '/gzip')).json, {'z': 1});
+  });
+
+  test('a whole reply is taken even when the server keeps the connection', () async {
+    expect((await httpGet(open, '/keepalive', timeout: const Duration(seconds: 3))).json, {'kept': true});
+  });
+
+  test('a bad header is refused before anything is opened', () async {
+    var opened = false;
+    Future<SSHSocket> counting() {
+      opened = true;
+      return open();
+    }
+    await expectLater(httpGet(counting, '/json', headers: {'Authorization': 'Bearer a\nb'}), throwsA(isA<HttpError>()));
+    expect(opened, isFalse);
   });
 
   test('an error status is returned, not thrown', () async {

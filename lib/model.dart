@@ -68,6 +68,7 @@ class Host {
     this.startPath = '',
     List<Forward>? forwards,
     List<Folder>? folders,
+    this.shell = true,
     this.builtIn = false,
   }) : forwards = forwards ?? [],
        folders = folders ?? [];
@@ -93,6 +94,10 @@ class Host {
   /// Folders with their own button, opened in the file browser.
   List<Folder> folders;
 
+  /// False for a computer without SSH (a Windows PC): only its buttons, as
+  /// tunnels from the computer it is reached through.
+  bool shell;
+
   /// Shipped with the app (defaults.dart): each start resets it to the
   /// installed version's definition, keeping the user name typed here.
   bool builtIn;
@@ -109,6 +114,7 @@ class Host {
     'startPath': startPath,
     'forwards': forwards.map((f) => f.toJson()).toList(),
     if (folders.isNotEmpty) 'folders': folders.map((f) => f.toJson()).toList(),
+    if (!shell) 'shell': false,
     if (builtIn) 'builtIn': true,
   };
 
@@ -128,6 +134,7 @@ class Host {
     folders: [
       for (final f in (j['folders'] as List? ?? const [])) Folder.fromJson(Map<String, dynamic>.from(f as Map)),
     ],
+    shell: j['shell'] != false,
     builtIn: j['builtIn'] == true,
   );
 

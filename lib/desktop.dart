@@ -29,6 +29,7 @@ class Desktop {
   /// Native menus free themselves when collected: keep the current ones.
   final _keep = <Object>[];
   Timer? _rebuild;
+  String? _shown;
 
   Future<void> start() async {
     if (!isDesktop) return;
@@ -63,9 +64,13 @@ class Desktop {
       }
       _build();
       icon.setVisible(true);
+      // At most every 300 ms (sync progress changes far more often: a
+      // debounce would never fire during a copy).
       App.i.changes.listen((_) {
-        _rebuild?.cancel();
-        _rebuild = Timer(const Duration(milliseconds: 300), _build);
+        _rebuild ??= Timer(const Duration(milliseconds: 300), () {
+          _rebuild = null;
+          _build();
+        });
       });
     } catch (_) {
       _icon = null; // no tray here (e.g. a panel without one): the window works as before
@@ -112,8 +117,26 @@ class Desktop {
     }
 
     final app = App.i;
+    final daq = daqLines();
+    // Only when something shown changed (sync progress changes often).
+    final key = [
+      for (final l in daq) l.text,
+      for (final t in app.tunnels.all) '${t.forward.label}${t.host.id}${t.localPort}',
+      for (final h in app.store.hosts) '${_hostLabel(h)}${h.forwards.map((f) => app.tunnels.find(h, f)?.localPort)}',
+    ].join('|');
+    if (key == _shown) return;
+    _shown = key;
     final root = menu();
     item(root, 'Open Bellotti Connect', onClick: show);
+    if (daq.isNotEmpty) {
+      root.addSeparator();
+      for (final l in daq) {
+        item(root, l.text, onClick: () => _run(l.action));
+      }
+    }
+    try {
+      icon.setTooltip(daq.isEmpty ? 'Bellotti Connect' : daq.map((l) => l.text).join('\n'));
+    } catch (_) {}
     final tunnels = app.tunnels.all;
     if (tunnels.isNotEmpty) {
       root.addSeparator();
@@ -166,8 +189,10 @@ class Desktop {
       );
     }
     if (h.forwards.isNotEmpty) m.addSeparator();
-    item(m, 'Files', onClick: () => _run(filesAction(h)));
-    item(m, 'Terminal', onClick: () => _run(terminalAction(h)));
+    if (h.shell) {
+      item(m, 'Files', onClick: () => _run(filesAction(h)));
+      item(m, 'Terminal', onClick: () => _run(terminalAction(h)));
+    }
     if (app.connections.isConnected(h.id)) {
       m.addSeparator();
       item(m, 'Disconnect', onClick: () => app.connections.disconnect(h.id));
