@@ -35,6 +35,15 @@ class App {
         if (h == null) throw StateError('"$id" is no longer in the list.');
         return connections.client(h);
       },
+      route: (id) {
+        final h = store.byId[id];
+        if (h == null) return [id];
+        try {
+          return [for (final x in route(h, store.byId)) x.id];
+        } catch (_) {
+          return [id];
+        }
+      },
       loadTemps: () => store.prefs['syncTemps'] as List?,
       saveTemps: (l) => store.setPref('syncTemps', l),
       connected: connections.isConnected,

@@ -7,6 +7,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:material_ui/material_ui.dart' show AlertDialog, FilledButton, Navigator, Text, TextButton, showDialog;
 import 'package:tray_manager/tray_manager.dart' as tray;
 import 'package:window_manager/window_manager.dart' as wm;
 
@@ -41,7 +42,13 @@ class Desktop {
       if (e is! wm.WindowCloseRequestedEvent) return;
       if (_icon != null && _busy) {
         e.request.cancel();
-        _window?.hide();
+        // A Linux panel may not show tray icons (GNOME without its
+        // extension): there the window would be gone for good. Ask.
+        if (Platform.isLinux) {
+          _askHide();
+        } else {
+          _window?.hide();
+        }
       } else if (App.i.syncs.copying) {
         e.request.cancel();
         quit();
@@ -79,6 +86,27 @@ class Desktop {
       });
     } catch (_) {
       _icon = null; // no tray here (e.g. a panel without one): the window works as before
+    }
+  }
+
+  Future<void> _askHide() async {
+    final ctx = navigatorKey.currentContext;
+    if (ctx == null) return;
+    final keep = await showDialog<bool>(
+      context: ctx,
+      builder: (c) => AlertDialog(
+        title: const Text('Keep running?'),
+        content: const Text('Connections and copies go on; the tray icon brings the window back.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Quit')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Keep running')),
+        ],
+      ),
+    );
+    if (keep == true) {
+      _window?.hide();
+    } else if (keep == false) {
+      await quit();
     }
   }
 

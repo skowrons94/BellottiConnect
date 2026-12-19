@@ -261,7 +261,12 @@ class Transfers {
     }
   }
 
-  static String _temp(String path) => '$path.${DateTime.now().microsecondsSinceEpoch}.part';
+  /// A hidden, recognisable name (as the syncs' temporary files).
+  static String _temp(String path) {
+    final base = path.split(RegExp(r'[/\\]')).last;
+    final dir = path.substring(0, path.length - base.length);
+    return '$dir.bc-${base.length > 180 ? base.substring(0, 180) : base}.${DateTime.now().microsecondsSinceEpoch}.part';
+  }
 
   /// The copy here has the remote file's time (set after each download;
   /// SFTP times have whole seconds).

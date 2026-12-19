@@ -63,7 +63,34 @@ void main() {
   });
 
   test('a whole reply is taken even when the server keeps the connection', () async {
-    expect((await httpGet(open, '/keepalive', timeout: const Duration(seconds: 3))).json, {'kept': true});
+    // A raw server that answers and never closes (Dart's HttpServer would).
+    final raw = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(raw.close);
+    final held = <Socket>[];
+    raw.listen((c) {
+      held.add(c);
+      c.listen((_) {
+        c.add(utf8.encode('HTTP/1.1 200 OK\r\nContent-Length: 13\r\nContent-Type: application/json\r\n\r\n{"kept":true}'));
+      });
+    });
+    addTearDown(() {
+      for (final c in held) {
+        c.destroy();
+      }
+    });
+    final r = await httpGet(() => SSHSocket.connect('127.0.0.1', raw.port), '/x', timeout: const Duration(seconds: 3));
+    expect(r.json, {'kept': true});
+    final chunked = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(chunked.close);
+    chunked.listen((c) {
+      held.add(c);
+      c.listen((_) {
+        c.add(utf8.encode('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{"a"\r\n'));
+        c.add(utf8.encode('3\r\n:1}\r\n0\r\n\r\n'));
+      });
+    });
+    final r2 = await httpGet(() => SSHSocket.connect('127.0.0.1', chunked.port), '/x', timeout: const Duration(seconds: 3));
+    expect(r2.json, {'a': 1});
   });
 
   test('a bad header is refused before anything is opened', () async {

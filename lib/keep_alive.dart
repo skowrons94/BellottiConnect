@@ -29,7 +29,7 @@ class _Idle extends TaskHandler {
 }
 
 bool _on = false;
-
+Future<void> _chain = Future.value();
 void startKeepAlive() {
   if (!Platform.isAndroid && !Platform.isIOS) return;
   if (Platform.isAndroid) {
@@ -51,33 +51,39 @@ void startKeepAlive() {
   App.i.syncs.changes.listen((_) => _follow());
 }
 
-Future<void> _follow() async {
-  final copying = App.i.syncs.copying;
-  if (copying == _on) return;
-  _on = copying;
-  try {
-    await WakelockPlus.toggle(enable: copying);
-  } catch (_) {}
-  if (!Platform.isAndroid) return;
-  try {
-    if (copying) {
-      if (await FlutterForegroundTask.checkNotificationPermission() != NotificationPermission.granted) {
-        await FlutterForegroundTask.requestNotificationPermission();
+/// One change at a time, each until the state matches what copies need
+/// now: a copy ending while the permission is asked never leaves the
+/// notification behind.
+void _follow() => _chain = _chain.then((_) => _apply()).catchError((_) {});
+
+Future<void> _apply() async {
+  while (App.i.syncs.copying != _on) {
+    final copying = App.i.syncs.copying;
+    _on = copying;
+    try {
+      await WakelockPlus.toggle(enable: copying);
+    } catch (_) {}
+    if (!Platform.isAndroid) continue;
+    try {
+      if (copying) {
+        if (await FlutterForegroundTask.checkNotificationPermission() != NotificationPermission.granted) {
+          await FlutterForegroundTask.requestNotificationPermission();
+        }
+        if (!await FlutterForegroundTask.isRunningService) {
+          await FlutterForegroundTask.startService(
+            serviceId: 4242,
+            serviceTypes: [ForegroundServiceTypes.dataSync],
+            notificationTitle: 'Copying runs',
+            notificationText: 'Bellotti Connect',
+            callback: _serviceStart,
+          );
+        }
+      } else if (await FlutterForegroundTask.isRunningService) {
+        await FlutterForegroundTask.stopService();
       }
-      if (!await FlutterForegroundTask.isRunningService) {
-        await FlutterForegroundTask.startService(
-          serviceId: 4242,
-          serviceTypes: [ForegroundServiceTypes.dataSync],
-          notificationTitle: 'Copying runs',
-          notificationText: 'Bellotti Connect',
-          callback: _serviceStart,
-        );
-      }
-    } else if (await FlutterForegroundTask.isRunningService) {
-      await FlutterForegroundTask.stopService();
+    } catch (_) {
+      // No service (an old Android, a refused permission): the copy goes on
+      // while the app is shown.
     }
-  } catch (_) {
-    // No service (an old Android, a refused permission): the copy goes on
-    // while the app is shown.
   }
 }

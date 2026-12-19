@@ -191,17 +191,7 @@ class _FilesScreenState extends State<FilesScreen> {
   Future<void> _upload(List<String> locals) async {
     final sftp = await _client();
     if (sftp == null) return;
-    final names = locals.map(p.basename).toSet();
-    final clash = _entries.where((e) => names.contains(e.filename)).map((e) => e.filename).toList();
-    if (clash.isNotEmpty && mounted) {
-      final ok = await confirm(
-        context,
-        'Replace?',
-        '${clash.join(', ')} already exist in $_path. Replace them?',
-        ok: 'Replace',
-      );
-      if (!ok) return;
-    }
+    // Files already there are kept: an upload only adds (it says which).
     final t = App.i.transfers.upload(sftp, locals, _path);
     final dir = _path;
     App.i.transfers.changes.firstWhere((_) => t.state != TransferState.running).then((_) {

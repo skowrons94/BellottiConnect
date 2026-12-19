@@ -271,7 +271,10 @@ class _HostEditScreenState extends State<HostEditScreen> {
             widget.host!.port != h.port ||
             widget.host!.username != h.username ||
             widget.host!.jump != h.jump);
-    if (changedRoute) App.i.connections.disconnect(h.id);
+    if (changedRoute) {
+      if (!await stopCopiesFirst(context, hostId: h.id, action: 'Save')) return;
+      App.i.connections.disconnect(h.id);
+    }
     if (_password.text.isNotEmpty) await store.secrets.setPassword(id, _password.text);
     if (_key.text.trim().isNotEmpty) {
       await store.secrets.setPrivateKey(id, _key.text.trim());

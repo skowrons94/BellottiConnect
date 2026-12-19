@@ -472,6 +472,7 @@ class HostCard extends StatelessWidget {
       case 'delete':
         if (!context.mounted) return;
         if (await confirm(context, 'Delete ${h.name}', 'Remove it from the list on this device?', ok: 'Delete')) {
+          if (!context.mounted || !await stopCopiesFirst(context, hostId: h.id, action: 'Delete')) return;
           app.connections.disconnect(h.id);
           await app.store.remove(h);
         }

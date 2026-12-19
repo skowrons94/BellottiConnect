@@ -33,7 +33,9 @@ class _WriteEntryScreenState extends State<WriteEntryScreen> {
   /// The entry once written, and the files attached to it: a second Send
   /// (after a slow answer) attaches only the rest, never a second entry.
   String? _id;
-  final _attached = <int>{};
+  bool _tried = false; // a Send was attempted (its answer may have been lost)
+  /// Attached files, by the file itself (not its place in the list).
+  final _attached = <(String, Uint8List)>{};
 
   @override
   void initState() {
@@ -92,6 +94,19 @@ class _WriteEntryScreenState extends State<WriteEntryScreen> {
     setState(() => _sending = true);
     final failed = <String>[];
     final ok = await withWebDaq(context, widget.host, (d) async {
+      // A Send before may have written the entry and lost the answer: look
+      // for it (same subject, by me, minutes ago) before writing another.
+      if (_id == null && _tried && _subject.text.trim().isNotEmpty) {
+        final me = '${((await d.get('/me')) as Map)['username'] ?? ''}';
+        final page = await d.timeline(query: _subject.text.trim(), limit: 10);
+        final since = DateTime.now().subtract(const Duration(minutes: 10));
+        _id = page.items
+            .map((i) => i.entry)
+            .where((e) => e != null && e.author == me && e.subject == _subject.text.trim() && (e.created?.isAfter(since) ?? false))
+            .firstOrNull
+            ?.id;
+      }
+      _tried = true;
       _id ??= await d.write(
         type: _type ?? 'note',
         subject: _subject.text.trim(),
@@ -99,11 +114,12 @@ class _WriteEntryScreenState extends State<WriteEntryScreen> {
         run: run,
         tags: [for (final t in _tags.text.split(',')) if (t.trim().isNotEmpty) t.trim()],
       );
-      for (final (i, (name, bytes)) in _files.indexed) {
-        if (_attached.contains(i)) continue;
+      for (final file in List.of(_files)) {
+        final (name, bytes) = file;
+        if (_attached.any((a) => identical(a, file))) continue;
         try {
           await d.attach(_id!, name, bytes);
-          _attached.add(i);
+          _attached.add(file);
         } catch (e) {
           failed.add('$name ($e)');
         }
@@ -136,11 +152,14 @@ class _WriteEntryScreenState extends State<WriteEntryScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Decided when Back is pressed (typing does not rebuild this screen).
     return PopScope(
-      canPop: _done || !_typed || _id != null,
+      canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
-        if (await confirm(context, 'Discard this entry?', 'What you wrote is not sent.', ok: 'Discard') && context.mounted) {
+        final leave = _done || !_typed || _id != null ||
+            await confirm(context, 'Discard this entry?', 'What you wrote is not sent.', ok: 'Discard');
+        if (leave && context.mounted) {
           _done = true;
           Navigator.pop(context);
         }
@@ -230,7 +249,8 @@ class _WriteEntryScreenState extends State<WriteEntryScreen> {
                 trailing: IconButton(
                   tooltip: 'Remove',
                   icon: const Icon(Icons.close),
-                  onPressed: _sending ? null : () => setState(() => _files.removeAt(i)),
+                  // An attached file is in WebDAQ already: not removed here.
+                  onPressed: _sending || _attached.any((a) => identical(a, _files[i])) ? null : () => setState(() => _files.removeAt(i)),
                 ),
               ),
             ),

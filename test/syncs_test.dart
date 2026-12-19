@@ -15,7 +15,16 @@ RunInfo unit(String name, RunSync state, {int mtime = 1}) {
   };
 }
 
-Syncs syncs({({bool known, int? run}) taking = (known: false, run: null), bool daq = false, bool same = false}) => Syncs(
+/// A drive where removing fails (a broken connection).
+class Stuck extends LocalSide {
+  @override
+  Future<bool> removeTemp(String path) async => false;
+}
+
+Syncs syncs({({bool known, int? run}) taking = (known: false, run: null), bool daq = false, bool same = false, List<dynamic>? temps}) => Syncs(
+  loadTemps: () => temps,
+  saveTemps: (_) async {},
+  route: (id) => id == 'b' ? ['jump', 'b'] : [id],
   sftp: (_) => throw UnimplementedError(),
   connected: (_) => false,
   load: () => null,
@@ -78,6 +87,28 @@ void main() {
     final s = syncs(taking: (known: true, run: null));
     expect(s.holdReason(pr, found2, fresh), startsWith('Changed in the last'));
     expect(s.pending(pr, found2).map((c) => c.$2.name), ['run2']);
+  });
+
+  test('a recorded temporary file is forgotten only once it is gone', () async {
+    final root = Directory.systemTemp.createTempSync('tmp');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final f = File(p.join(root.path, '.bc-a.1.part'))..writeAsStringSync('half');
+    final s = syncs(temps: [{'host': 'b', 'path': f.path}, {'host': 'c', 'path': '/elsewhere/.bc-x.1.part'}])..start();
+    addTearDown(s.dispose);
+    await s.cleanTemps('b', Stuck());
+    expect(s.tempsOn('b'), [f.path]); // not removed: still recorded
+    await s.cleanTemps('b', LocalSide());
+    expect(s.tempsOn('b'), isEmpty);
+    expect(f.existsSync(), isFalse);
+    expect(s.tempsOn('c'), ['/elsewhere/.bc-x.1.part']); // another drive: untouched
+  });
+
+  test('a running copy uses the hosts on its way', () {
+    final s = syncs()..start();
+    addTearDown(s.dispose);
+    final job = SyncJob(pair('/a', '/b'), auto: false)..state = JobState.copying;
+    s.jobs.add(job);
+    expect([s.uses('a'), s.uses('b'), s.uses('jump'), s.uses('other')], [true, true, true, false]);
   });
 
   test('a sync saved by an earlier version keeps its runs folder', () {

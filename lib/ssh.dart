@@ -276,22 +276,35 @@ class Connections {
 
   String _vpnHint(Host h) => h.notes.isNotEmpty ? ' ${h.notes}' : ' Are you on the right network or VPN?';
 
+  /// Closes a connection, its SFTP session first (closing them the other
+  /// way round raises an error nobody catches).
+  void _close(SSHClient? c) {
+    if (c == null) return;
+    final f = _sftp[c];
+    _sftp[c] = null;
+    if (f == null) {
+      c.close();
+      return;
+    }
+    f.then((s) => s.close()).catchError((_) {}).whenComplete(c.close).ignore();
+  }
+
   /// Close [hostId] and everything reached through it.
   void disconnect(String hostId) {
     final all = hosts();
     for (final h in all.values) {
       if (h.id == hostId) continue;
       try {
-        if (route(h, all).any((c) => c.id == hostId)) _clients.remove(h.id)?.close();
+        if (route(h, all).any((c) => c.id == hostId)) _close(_clients.remove(h.id));
       } catch (_) {}
     }
-    _clients.remove(hostId)?.close();
+    _close(_clients.remove(hostId));
     _changes.add(null);
   }
 
   void disconnectAll() {
     for (final c in _clients.values) {
-      c.close();
+      _close(c);
     }
     _clients.clear();
     _changes.add(null);

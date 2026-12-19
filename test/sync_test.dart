@@ -130,6 +130,10 @@ void main() {
     await sendRuns(Silent(), src, side, dst, [runs[1]], pr, stall: const Duration(milliseconds: 400), onTemp: (t, open) => open ? temps.add(t) : temps.remove(t));
     expect(pr.failed.single, contains('no data'));
     expect(File(p.join(dst, 'run3/data.bin')).existsSync(), isFalse);
+    // The given-up write still ends (the test source never does): its
+    // temporary file is known until it is gone.
+    expect(temps.length, lessThanOrEqualTo(1));
+    expect(temps.every((t) => isTemp(p.basename(t))), isTrue);
     final stop = SyncProgress();
     final going = sendRuns(Silent(), src, side, dst, [runs[2]], stop, stall: const Duration(minutes: 5));
     await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -162,6 +166,10 @@ void main() {
     await sendRuns(side, src, side, dst, [r], SyncProgress());
     expect(File(p.join(dst, 'run2.root')).readAsStringSync(), 'rootdata');
     expect((await compareRun(side, src, side, dst, 'run2.root')).state, RunSync.same);
+  });
+
+  test('shell quoting keeps a name one word', () {
+    expect(shellQuote("it's -n \$(x).bin"), "'it'\\''s -n \$(x).bin'");
   });
 
   test('natural order and run numbers', () {
