@@ -178,7 +178,14 @@ class DialogPrompter implements Prompter {
 
 /// Asks for missing user names on the way to [host], then runs [action]
 /// with a "Connecting…" banner; errors become a red message.
-Future<T?> withHost<T>(BuildContext context, Host host, Future<T> Function() action, {String? what}) async {
+/// [rethrowOther]: errors other than a failed connection go to the caller.
+Future<T?> withHost<T>(
+  BuildContext context,
+  Host host,
+  Future<T> Function() action, {
+  String? what,
+  bool rethrowOther = false,
+}) async {
   final store = App.i.store;
   final List<Host> chain;
   try {
@@ -201,6 +208,7 @@ Future<T?> withHost<T>(BuildContext context, Host host, Future<T> Function() act
   } on ConnectError catch (e) {
     toast(e.message, error: true);
   } catch (e) {
+    if (rethrowOther) rethrow;
     toast('$e', error: true);
   } finally {
     App.i.busy.value = null;

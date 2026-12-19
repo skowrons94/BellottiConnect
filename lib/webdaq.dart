@@ -1,0 +1,341 @@
+/// Reads a WebDAQ (run, rates, beam current, alarms, slow control, logbook)
+/// through the SSH connection, with the person's own API token. Only GET
+/// requests: nothing on the DAQ can be changed from here. Pure Dart.
+library;
+
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'http_over_ssh.dart';
+
+class WebDaqError implements Exception {
+  WebDaqError(this.message, {this.status = 0, this.code = ''});
+  final String message;
+  final int status;
+  final String code;
+
+  /// The token is missing, wrong, revoked or expired: ask for a new one.
+  bool get badToken => status == 401 || (status == 422 && code.isEmpty);
+  @override
+  String toString() => message;
+}
+
+class WebDaq {
+  WebDaq(this.open, this.token);
+  final ChannelOpener open;
+  final String token;
+
+  Future<dynamic> get(String path) async {
+    final HttpReply r;
+    try {
+      r = await httpGet(open, path, headers: {'Authorization': 'Bearer $token'});
+    } on HttpError catch (e) {
+      throw WebDaqError('WebDAQ: ${e.message}');
+    }
+    if (r.status == 200) {
+      try {
+        return r.json;
+      } catch (_) {
+        throw WebDaqError('WebDAQ sent something that is not JSON.', status: 200);
+      }
+    }
+    String message = 'WebDAQ answered ${r.status}.';
+    String code = '';
+    try {
+      final j = r.json;
+      if (j is Map) {
+        message = '${j['message'] ?? j['msg'] ?? message}';
+        code = '${j['code'] ?? ''}';
+      }
+    } catch (_) {}
+    if (r.status == 404) message = 'This WebDAQ does not have $path (an older version).';
+    throw WebDaqError(message, status: r.status, code: code);
+  }
+
+  Future<Uint8List> raw(String path) async {
+    final r = await httpGet(open, path, headers: {'Authorization': 'Bearer $token'});
+    if (r.status != 200) throw WebDaqError('WebDAQ answered ${r.status}.', status: r.status);
+    return r.body;
+  }
+
+  /// Everything the status page shows. The token is checked first (/me);
+  /// any other part that fails is left out, with its reason in [Status.gaps].
+  Future<Status> status() async {
+    final me = await get('/me') as Map;
+    final s = Status(DateTime.now(), Map<String, dynamic>.from(me));
+    Future<void> part(String name, Future<void> Function() read) async {
+      try {
+        await read();
+      } on WebDaqError catch (e) {
+        if (e.badToken) rethrow;
+        s.gaps[name] = e.message;
+      } catch (e) {
+        s.gaps[name] = '$e';
+      }
+    }
+
+    await Future.wait([
+      part('run', () async {
+        final r = await Future.wait([
+          get('/experiment/get_run_status'),
+          get('/experiment/get_run_number'),
+          get('/experiment/get_start_time'),
+        ]);
+        s.running = r[0] == true;
+        s.run = (r[1] as num?)?.toInt();
+        s.started = r[2] is String ? DateTime.tryParse(r[2] as String) : null;
+        if (s.running) {
+          final boards = await get('/experiment/stats');
+          if (boards is List) s.boards = [for (final b in boards) BoardRates.fromJson(Map<String, dynamic>.from(b as Map))];
+        }
+      }),
+      part('boards', () async {
+        final b = await get('/experiment/get_board_status');
+        if (b is Map) {
+          s.boardCount = b.length;
+          s.boardsFailed = b.values.where((v) => v is Map && (v['failed'] == true || ((v['failures'] as num?) ?? 0) > 0)).length;
+        }
+      }),
+      part('current', () async {
+        final c = Map<String, dynamic>.from(await get('/current/status') as Map);
+        s.currentModule = '${c['module_type'] ?? ''}';
+        s.currentConnected = c['connected'] == true;
+        final one = c['latest_measurement'];
+        final many = c['latest_measurements'];
+        s.current = one is num ? one.toDouble() : (many is Map && many.isNotEmpty ? (many.values.first as num?)?.toDouble() : null);
+        s.currentError = '${c['module_error'] ?? c['last_error'] ?? ''}';
+        final q = await get('/current/accumulated');
+        s.charge = q is num ? q.toDouble() : null;
+      }),
+      part('alarms', () async {
+        final a = Map<String, dynamic>.from(await get('/notifications/alarms/summary') as Map);
+        s.alarms = [
+          for (final x in (a['active'] as List? ?? const []))
+            Alarm(
+              '${(x as Map)['severity'] ?? 'info'}',
+              '${x['title'] ?? x['rule_name'] ?? ''}',
+              [for (final l in (x['lines'] as List? ?? const [])) '$l'],
+              x['state'] == 'acknowledged',
+            ),
+        ];
+        s.muted = a['mute'] != null;
+      }),
+      part('checks', () async {
+        final d = Map<String, dynamic>.from(await get('/diagnostics/summary') as Map);
+        s.checks = '${d['overall'] ?? ''}';
+        s.problems = [
+          for (final p in (d['problems'] as List? ?? const []))
+            '${(p as Map)['title'] ?? ''}${p['summary'] != null ? ': ${p['summary']}' : ''}',
+        ];
+      }),
+      part('slow control', () async {
+        final d = await get('/slow_control/devices');
+        if (d is List) {
+          s.devices = [
+            for (final x in d)
+              if ((x as Map)['enabled'] != false) Device.fromJson(Map<String, dynamic>.from(x)),
+          ];
+        }
+      }),
+      part('logbook', () async {
+        final o = await get('/logbook/open') as Map;
+        s.openEntries = [for (final e in (o['entries'] as List? ?? const [])) Entry.fromJson(Map<String, dynamic>.from(e as Map))];
+      }),
+    ]);
+    return s;
+  }
+
+  /// One page of the logbook, newest first; [before] is the last page's next.
+  Future<LogPage> timeline({String? before, String query = '', int limit = 40}) async {
+    final q = <String, String>{'limit': '$limit', 'before': ?before, if (query.trim().isNotEmpty) 'q': query.trim()};
+    final j = Map<String, dynamic>.from(await get('/logbook/timeline?${Uri(queryParameters: q).query}') as Map);
+    final items = <LogItem>[];
+    for (final raw in (j['items'] as List? ?? const [])) {
+      final m = Map<String, dynamic>.from(raw as Map);
+      final at = DateTime.tryParse('${m['at']}')?.toLocal();
+      if (m['kind'] == 'entry' && m['entry'] is Map) {
+        items.add(LogItem(at, entry: Entry.fromJson(Map<String, dynamic>.from(m['entry'] as Map))));
+      } else if (m['run'] is Map) {
+        items.add(LogItem(at, run: RunMark.fromJson('${m['kind']}', Map<String, dynamic>.from(m['run'] as Map))));
+      }
+    }
+    return LogPage(items, j['next'] as String?);
+  }
+
+  Future<Entry> entry(String id) async =>
+      Entry.fromJson(Map<String, dynamic>.from(await get('/logbook/entries/${Uri.encodeComponent(id)}') as Map));
+
+  Future<Uint8List> attachment(String id, String name) =>
+      raw('/logbook/entries/${Uri.encodeComponent(id)}/attachments/${Uri.encodeComponent(name)}');
+}
+
+class Status {
+  Status(this.at, this.me);
+  final DateTime at;
+  final Map<String, dynamic> me;
+  final gaps = <String, String>{};
+
+  String get experiment => '${(me['experiment'] as Map?)?['title'] ?? ''}';
+
+  bool running = false;
+
+  /// While idle, the number the next run gets.
+  int? run;
+  DateTime? started;
+  List<BoardRates> boards = [];
+  int? boardCount;
+  int boardsFailed = 0;
+  String currentModule = '';
+  bool currentConnected = false;
+  double? current; // µA
+  String currentError = '';
+  double? charge; // µC, this run
+  List<Alarm> alarms = [];
+  bool muted = false;
+  String checks = ''; // ok, warn, bad
+  List<String> problems = [];
+  List<Device> devices = [];
+  List<Entry> openEntries = [];
+
+  double get totalRate => boards.fold(0.0, (a, b) => a + b.rate);
+}
+
+class BoardRates {
+  BoardRates(this.name, this.rate, this.lost, this.failed);
+  factory BoardRates.fromJson(Map<String, dynamic> j) {
+    var rate = 0.0, lost = 0.0;
+    for (final c in (j['channels'] as List? ?? const [])) {
+      rate += ((c as Map)['event_rate'] as num?)?.toDouble() ?? 0;
+      lost += (c['lost_rate'] as num?)?.toDouble() ?? 0;
+    }
+    final name = '${j['name'] ?? ''} ${j['board_id'] ?? ''}'.trim();
+    return BoardRates(name, rate, lost, j['failed'] == true || ((j['board_failures'] as num?) ?? 0) > 0);
+  }
+  final String name;
+  final double rate, lost;
+  final bool failed;
+}
+
+class Alarm {
+  Alarm(this.severity, this.title, this.lines, this.acknowledged);
+  final String severity, title;
+  final List<String> lines;
+  final bool acknowledged;
+}
+
+class Device {
+  Device(this.label, this.state, this.error, this.readings);
+  factory Device.fromJson(Map<String, dynamic> j) => Device(
+    '${j['label'] ?? j['id'] ?? ''}',
+    '${j['state'] ?? ''}',
+    '${j['error'] ?? ''}',
+    [
+      for (final r in (j['readings'] as List? ?? const []))
+        if ((r as Map)['status'] != 'no_sensor') ('${r['label'] ?? r['id']}', '${r['text'] ?? r['value'] ?? ''}', '${r['status'] ?? ''}'),
+    ],
+  );
+  final String label, state, error;
+
+  /// (label, text, status)
+  final List<(String, String, String)> readings;
+}
+
+class Attachment {
+  Attachment(this.name, this.size, this.image);
+  final String name;
+  final int size;
+  final bool image;
+}
+
+class Entry {
+  Entry({
+    required this.id,
+    required this.created,
+    required this.author,
+    required this.type,
+    required this.color,
+    required this.subject,
+    required this.text,
+    this.run,
+    this.tags = const [],
+    this.resolved = false,
+    this.trackable = false,
+    this.attachments = const [],
+    this.thread = const [],
+  });
+  factory Entry.fromJson(Map<String, dynamic> j) => Entry(
+    id: '${j['id']}',
+    created: DateTime.tryParse('${j['created']}')?.toLocal(),
+    author: '${j['author'] ?? ''}',
+    type: '${j['type_label'] ?? j['type'] ?? ''}',
+    color: '${j['color'] ?? ''}',
+    subject: '${j['subject'] ?? ''}',
+    text: '${j['text'] ?? ''}',
+    run: (j['run_number'] as num?)?.toInt(),
+    tags: [for (final t in (j['tags'] as List? ?? const [])) '$t'],
+    resolved: j['resolved'] != null,
+    trackable: j['trackable'] == true,
+    attachments: [
+      for (final a in (j['attachments'] as List? ?? const []))
+        Attachment('${(a as Map)['name']}', (a['size'] as num?)?.toInt() ?? 0, a['image'] == true),
+    ],
+    thread: [
+      for (final t in (j['thread'] as List? ?? const []))
+        if ((t as Map)['id'] != j['id']) Entry.fromJson(Map<String, dynamic>.from(t)),
+    ],
+  );
+  final String id, author, type, color, subject, text;
+  final DateTime? created;
+  final int? run;
+  final List<String> tags;
+  final bool resolved, trackable;
+  final List<Attachment> attachments;
+
+  /// The other entries of its thread (on a full entry only).
+  final List<Entry> thread;
+}
+
+class RunMark {
+  RunMark(this.start, this.number, this.name, this.by, this.duration, this.flag);
+  factory RunMark.fromJson(String kind, Map<String, dynamic> j) => RunMark(
+    kind == 'run_start',
+    (j['run_number'] as num?)?.toInt(),
+    '${j['name'] ?? ''}',
+    '${(kind == 'run_start' ? j['username'] : j['stopped_by']) ?? ''}',
+    (j['duration_s'] as num?)?.toDouble(),
+    '${j['flag'] ?? ''}',
+  );
+  final bool start;
+  final int? number;
+  final String name, by, flag;
+  final double? duration;
+}
+
+class LogItem {
+  LogItem(this.at, {this.entry, this.run});
+  final DateTime? at;
+  final Entry? entry;
+  final RunMark? run;
+}
+
+class LogPage {
+  LogPage(this.items, this.next);
+  final List<LogItem> items;
+  final String? next;
+}
+
+/// "2 h 05 min", "35 s".
+String span(Duration d) {
+  if (d.isNegative) d = Duration.zero;
+  if (d.inDays > 0) return '${d.inDays} d ${d.inHours % 24} h';
+  if (d.inHours > 0) return '${d.inHours} h ${(d.inMinutes % 60).toString().padLeft(2, '0')} min';
+  if (d.inMinutes > 0) return '${d.inMinutes} min';
+  return '${d.inSeconds} s';
+}
+
+/// "1.23 k/s".
+String rate(double r) {
+  if (r >= 1e6) return '${(r / 1e6).toStringAsFixed(2)} M/s';
+  if (r >= 1e3) return '${(r / 1e3).toStringAsFixed(2)} k/s';
+  return '${r.toStringAsFixed(r < 10 ? 1 : 0)} /s';
+}

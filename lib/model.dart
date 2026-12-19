@@ -44,6 +44,17 @@ class Forward {
   );
 }
 
+/// A folder with its own button on the host's card (e.g. a network drive).
+class Folder {
+  Folder({required this.label, required this.path});
+  String label;
+  String path;
+
+  Map<String, dynamic> toJson() => {'label': label, 'path': path};
+  factory Folder.fromJson(Map<String, dynamic> j) =>
+      Folder(label: j['label'] as String? ?? '', path: j['path'] as String? ?? '');
+}
+
 class Host {
   Host({
     required this.id,
@@ -56,8 +67,10 @@ class Host {
     this.notes = '',
     this.startPath = '',
     List<Forward>? forwards,
+    List<Folder>? folders,
     this.builtIn = false,
-  }) : forwards = forwards ?? [];
+  }) : forwards = forwards ?? [],
+       folders = folders ?? [];
 
   /// Unique, also the name its host key is recorded under (like HostKeyAlias).
   final String id;
@@ -77,6 +90,9 @@ class Host {
   String startPath;
   List<Forward> forwards;
 
+  /// Folders with their own button, opened in the file browser.
+  List<Folder> folders;
+
   /// Shipped with the app (defaults.dart): each start resets it to the
   /// installed version's definition, keeping the user name typed here.
   bool builtIn;
@@ -92,6 +108,7 @@ class Host {
     'notes': notes,
     'startPath': startPath,
     'forwards': forwards.map((f) => f.toJson()).toList(),
+    if (folders.isNotEmpty) 'folders': folders.map((f) => f.toJson()).toList(),
     if (builtIn) 'builtIn': true,
   };
 
@@ -107,6 +124,9 @@ class Host {
     startPath: j['startPath'] as String? ?? '',
     forwards: [
       for (final f in (j['forwards'] as List? ?? const [])) Forward.fromJson(Map<String, dynamic>.from(f as Map)),
+    ],
+    folders: [
+      for (final f in (j['folders'] as List? ?? const [])) Folder.fromJson(Map<String, dynamic>.from(f as Map)),
     ],
     builtIn: j['builtIn'] == true,
   );

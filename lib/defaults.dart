@@ -91,5 +91,18 @@ List<Host> _hosts() => [
     group: '12C+12C',
     forwards: [Forward(label: 'WebDAQ', remotePort: 3000, localPort: 3000, url: 'http://127.0.0.1:{port}/')],
   ),
+  Host(
+    id: 'lunaserver',
+    name: 'LUNA server',
+    hostname: '172.18.9.54',
+    username: 'luna',
+    jump: 'bellotti-data',
+    group: 'LNGS',
+    notes: 'lunaserver.lngs.infn.it. The LUNA network drives are mounted here.',
+    folders: [
+      Folder(label: 'luna03', path: '/mnt/nfs/luna03'),
+      Folder(label: 'luna04', path: '/mnt/nfs/luna04'),
+    ],
+  ),
   Host(id: 'lngs-linux', name: 'LNGS Linux', hostname: 'linux.lngs.infn.it', jump: 'collector', group: 'LNGS'),
 ];

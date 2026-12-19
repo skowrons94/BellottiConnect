@@ -1,0 +1,704 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../app.dart';
+import '../model.dart';
+import '../store.dart';
+import '../webdaq.dart';
+import 'home.dart';
+
+/// The host's WebDAQ forward (by its label), or null.
+Forward? webdaqForward(Host h) => h.forwards.where((f) => f.label.toLowerCase() == 'webdaq').firstOrNull;
+
+/// Tokens typed in this session, for devices without a keychain.
+final _typed = <String, String>{};
+
+/// Runs [read] on [host]'s WebDAQ: connects (asking for passwords as for a
+/// terminal) and asks for the person's token the first time, and again when
+/// WebDAQ refuses it. Errors become a message; null then.
+Future<T?> withWebDaq<T>(BuildContext context, Host host, Future<T> Function(WebDaq) read, {bool quiet = false}) async {
+  final f = webdaqForward(host);
+  if (f == null) return null;
+  final app = App.i;
+  final secrets = app.store.secrets;
+  for (var attempt = 0; attempt < 2; attempt++) {
+    var token = _typed[host.id] ?? await secrets.webdaqToken(host.id);
+    if (token == null || token.isEmpty) {
+      if (quiet || !context.mounted) return null;
+      token = await _askToken(context, host, refused: attempt > 0);
+      if (token == null) return null;
+      _typed[host.id] = token;
+      await secrets.setWebdaqToken(host.id, token);
+    }
+    final daq = WebDaq(() async => (await app.connections.client(host)).forwardLocal(f.remoteHost, f.remotePort), token);
+    try {
+      if (quiet) return await read(daq);
+      if (!context.mounted) return null;
+      return await withHost(context, host, () => read(daq), what: 'Reading WebDAQ on ${host.name}…', rethrowOther: true);
+    } on WebDaqError catch (e) {
+      if (e.badToken) {
+        _typed.remove(host.id);
+        await secrets.setWebdaqToken(host.id, null);
+        if (quiet) return null;
+        toast(e.message, error: true);
+        continue;
+      }
+      if (!quiet) toast(e.message, error: true);
+      return null;
+    } catch (e) {
+      if (!quiet) toast('$e', error: true);
+      return null;
+    }
+  }
+  return null;
+}
+
+Future<String?> _askToken(BuildContext context, Host host, {required bool refused}) async {
+  final ctrl = TextEditingController();
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text('WebDAQ token · ${host.name}'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (refused)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text('Refused. Paste a new one.', style: TextStyle(color: Theme.of(c).colorScheme.error)),
+            ),
+          const Text('In WebDAQ: Settings, My account, API tokens. A read-only one is enough.'),
+          const SizedBox(height: 10),
+          TextField(
+            controller: ctrl,
+            autofocus: true,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: const InputDecoration(labelText: 'wdq_…', border: OutlineInputBorder()),
+            onSubmitted: (_) => Navigator.pop(c, true),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Save')),
+      ],
+    ),
+  );
+  final t = ctrl.text.trim();
+  return ok == true && t.isNotEmpty ? t : null;
+}
+
+Future<void> forgetWebdaqToken(Host host) async {
+  _typed.remove(host.id);
+  await App.i.store.secrets.setWebdaqToken(host.id, null);
+}
+
+/// Status and logbook of one WebDAQ.
+class WebDaqScreen extends StatelessWidget {
+  const WebDaqScreen({super.key, required this.host, this.logbook = false});
+  final Host host;
+  final bool logbook;
+
+  @override
+  Widget build(BuildContext context) => DefaultTabController(
+    length: 2,
+    initialIndex: logbook ? 1 : 0,
+    child: Scaffold(
+      appBar: AppBar(
+        title: Text(host.name),
+        actions: [
+          PopupMenuButton<String>(
+            onSelected: (v) async {
+              final f = webdaqForward(host);
+              if (v == 'open' && f != null) await useForward(context, host, f);
+              if (v == 'token') {
+                await forgetWebdaqToken(host);
+                toast('Token forgotten.');
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'open', child: Text('Open WebDAQ')),
+              PopupMenuItem(value: 'token', child: Text('Forget token')),
+            ],
+          ),
+        ],
+        bottom: const TabBar(tabs: [Tab(text: 'Status'), Tab(text: 'Logbook')]),
+      ),
+      body: TabBarView(children: [StatusView(host: host), LogbookView(host: host)]),
+    ),
+  );
+}
+
+// ── Status ────────────────────────────────────────────────────────────────
+
+class StatusView extends StatefulWidget {
+  const StatusView({super.key, required this.host});
+  final Host host;
+  @override
+  State<StatusView> createState() => _StatusViewState();
+}
+
+class _StatusViewState extends State<StatusView> with AutomaticKeepAliveClientMixin {
+  Status? _s;
+  bool _loading = false;
+  Timer? _timer;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    // Read again while shown, without asking anything.
+    _timer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (_s != null && !_loading && App.i.connections.isConnected(widget.host.id)) _load(quiet: true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load({bool quiet = false}) async {
+    if (!mounted) return;
+    setState(() => _loading = true);
+    final s = await withWebDaq(context, widget.host, (d) => d.status(), quiet: quiet);
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      if (s != null) _s = s;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final s = _s;
+    if (s == null) {
+      return Center(
+        child: _loading
+            ? const CircularProgressIndicator()
+            : FilledButton.tonal(onPressed: _load, child: const Text('Read')),
+      );
+    }
+    return RefreshIndicator(onRefresh: _load, child: StatusList(status: s, host: widget.host));
+  }
+}
+
+const _tones = {
+  'slate': Color(0xFF64748B),
+  'blue': Color(0xFF3B82F6),
+  'teal': Color(0xFF14B8A6),
+  'green': Color(0xFF22C55E),
+  'amber': Color(0xFFF59E0B),
+  'orange': Color(0xFFF97316),
+  'red': Color(0xFFEF4444),
+  'purple': Color(0xFFA855F7),
+  'pink': Color(0xFFEC4899),
+};
+const _good = Color(0xFF2EB872);
+const _warn = Color(0xFFF59E0B);
+const _bad = Color(0xFFEF4444);
+
+/// The run line, e.g. "Run 1016 · 1 h 15 min" or "Idle · next run 1016".
+String runLine(Status s) => s.running
+    ? 'Run ${s.run ?? '?'}${s.started != null ? ' · ${span(DateTime.now().difference(s.started!))}' : ''}'
+    : 'Idle${s.run != null ? ' · next run ${s.run}' : ''}';
+
+class StatusList extends StatelessWidget {
+  const StatusList({super.key, required this.status, required this.host});
+  final Status status;
+  final Host host;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = status;
+    final t = Theme.of(context).textTheme;
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    Widget section(String title, List<Widget> rows) => Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [Text(title, style: t.labelLarge?.copyWith(color: muted)), const SizedBox(height: 6), ...rows],
+        ),
+      ),
+    );
+    Widget row(String a, String b, {Color? color}) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Expanded(child: Text(a)),
+          Text(b, style: TextStyle(fontFeatures: const [FontFeature.tabularFigures()], color: color)),
+        ],
+      ),
+    );
+
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      physics: const AlwaysScrollableScrollPhysics(),
+      children: [
+        Card(
+          margin: const EdgeInsets.only(bottom: 10),
+          child: ListTile(
+            leading: Icon(s.running ? Icons.play_circle : Icons.pause_circle_outline, color: s.running ? _good : muted, size: 36),
+            title: Text(runLine(s), style: t.titleMedium),
+            subtitle: Text(s.experiment.isEmpty ? 'Read ${_clock(s.at)}' : '${s.experiment} · read ${_clock(s.at)}'),
+          ),
+        ),
+        if (s.alarms.isNotEmpty || s.muted)
+          section('Alarms', [
+            if (s.muted) Text('Muted', style: TextStyle(color: muted)),
+            for (final a in s.alarms)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.warning_amber, color: a.severity == 'critical' ? _bad : a.severity == 'warning' ? _warn : muted),
+                title: Text(a.title),
+                subtitle: a.lines.isEmpty ? null : Text(a.lines.join('\n')),
+                trailing: a.acknowledged ? const Text('Seen') : null,
+              ),
+          ]),
+        if (s.running || s.boardCount != null)
+          section('Boards', [
+            if (s.running) row('Total', rate(s.totalRate)),
+            for (final b in s.boards)
+              row(b.name, b.failed ? 'Error' : '${rate(b.rate)}${b.lost > 0 ? ' · lost ${rate(b.lost)}' : ''}', color: b.failed ? _bad : null),
+            if (!s.running && s.boardCount != null)
+              row('Connected', '${s.boardCount! - s.boardsFailed} of ${s.boardCount}', color: s.boardsFailed > 0 ? _bad : null),
+          ]),
+        if (s.currentModule.isNotEmpty && s.currentModule != 'none')
+          section('Beam', [
+            row(
+              'Current',
+              !s.currentConnected ? 'Not connected' : s.current == null ? '–' : '${s.current!.toStringAsFixed(3)} µA',
+              color: s.currentConnected ? null : _bad,
+            ),
+            if (s.running && s.charge != null) row('Charge this run', '${s.charge!.toStringAsFixed(2)} µC'),
+            if (s.currentError.isNotEmpty) Text(s.currentError, style: TextStyle(color: _bad)),
+          ]),
+        if (s.devices.isNotEmpty)
+          section('Slow control', [
+            for (final d in s.devices) ...[
+              row(d.label, _deviceState(d.state), color: d.state == 'ok' ? null : (d.state == 'error' ? _bad : _warn)),
+              for (final r in d.readings.take(4))
+                Padding(
+                  padding: const EdgeInsets.only(left: 12),
+                  child: row(r.$1, r.$2, color: r.$3 == 'error' || r.$3 == 'overrange' ? _bad : muted),
+                ),
+            ],
+          ]),
+        if (s.openEntries.isNotEmpty)
+          section('Open in the logbook', [
+            for (final e in s.openEntries)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.circle, size: 12, color: _tones[e.color] ?? muted),
+                title: Text(e.subject),
+                subtitle: Text(e.type),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(builder: (_) => EntryScreen(host: host, id: e.id, title: e.subject)),
+                ),
+              ),
+          ]),
+        if (s.checks.isNotEmpty)
+          section('Checks', [
+            row('Overall', s.checks == 'ok' ? 'OK' : s.checks == 'warn' ? 'Warnings' : 'Problems',
+                color: s.checks == 'ok' ? _good : s.checks == 'warn' ? _warn : _bad),
+            for (final p in s.problems) Text(p, style: t.bodySmall),
+          ]),
+        if (s.gaps.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Text(
+              s.gaps.entries.map((g) => 'Not read: ${g.key} (${g.value})').join('\n'),
+              style: t.bodySmall?.copyWith(color: muted),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+String _deviceState(String s) => switch (s) {
+  'ok' => 'OK',
+  'stale' => 'No answer',
+  'error' => 'Error',
+  'off' => 'Off',
+  'busy' => 'In use elsewhere',
+  _ => s,
+};
+
+String _two(int n) => n.toString().padLeft(2, '0');
+String _clock(DateTime t) => '${_two(t.hour)}:${_two(t.minute)}:${_two(t.second)}';
+String _when(DateTime? t) {
+  if (t == null) return '';
+  final now = DateTime.now();
+  final day = t.year == now.year && t.month == now.month && t.day == now.day ? '' : '${t.year}-${_two(t.month)}-${_two(t.day)} ';
+  return '$day${_two(t.hour)}:${_two(t.minute)}';
+}
+
+// ── Logbook ───────────────────────────────────────────────────────────────
+
+class LogbookView extends StatefulWidget {
+  const LogbookView({super.key, required this.host});
+  final Host host;
+  @override
+  State<LogbookView> createState() => _LogbookViewState();
+}
+
+class _LogbookViewState extends State<LogbookView> with AutomaticKeepAliveClientMixin {
+  final _items = <LogItem>[];
+  String? _next;
+  bool _loading = false;
+  bool _started = false;
+  bool _end = false;
+  String _query = '';
+  final _search = TextEditingController();
+
+  @override
+  bool get wantKeepAlive => true;
+
+  Future<void> _more({bool fresh = false}) async {
+    if (_loading || (!fresh && _end)) return;
+    setState(() {
+      _loading = true;
+      _started = true;
+    });
+    final page = await withWebDaq(
+      context,
+      widget.host,
+      (d) => d.timeline(before: fresh ? null : _next, query: _query),
+    );
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      if (page == null) return;
+      if (fresh) _items.clear();
+      _items.addAll(page.items);
+      _next = page.next;
+      _end = page.next == null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    if (!_started) WidgetsBinding.instance.addPostFrameCallback((_) => _more(fresh: true));
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+          child: TextField(
+            controller: _search,
+            textInputAction: TextInputAction.search,
+            decoration: InputDecoration(
+              isDense: true,
+              prefixIcon: const Icon(Icons.search),
+              hintText: 'Search',
+              border: const OutlineInputBorder(),
+              suffixIcon: _query.isEmpty
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.clear),
+                      onPressed: () {
+                        _search.clear();
+                        _query = '';
+                        _more(fresh: true);
+                      },
+                    ),
+            ),
+            onSubmitted: (v) {
+              _query = v;
+              _more(fresh: true);
+            },
+          ),
+        ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: () => _more(fresh: true),
+            child: NotificationListener<ScrollNotification>(
+              onNotification: (n) {
+                if (n.metrics.extentAfter < 400) _more();
+                return false;
+              },
+              child: ListView.builder(
+                physics: const AlwaysScrollableScrollPhysics(),
+                itemCount: _items.length + 1,
+                itemBuilder: (context, i) {
+                  if (i == _items.length) {
+                    return Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Center(
+                        child: _loading
+                            ? const CircularProgressIndicator()
+                            : Text(_items.isEmpty ? 'Nothing here.' : (_end ? '' : ' '), style: TextStyle(color: muted)),
+                      ),
+                    );
+                  }
+                  final it = _items[i];
+                  final e = it.entry;
+                  if (e == null) {
+                    final r = it.run!;
+                    final what = r.start ? 'started' : 'stopped';
+                    final extra = [
+                      if (r.by.isNotEmpty) r.by,
+                      if (!r.start && r.duration != null) span(Duration(seconds: r.duration!.round())),
+                      if (r.flag.isNotEmpty && !r.start) r.flag,
+                    ].join(' · ');
+                    return ListTile(
+                      dense: true,
+                      leading: Icon(r.start ? Icons.play_arrow : Icons.stop, color: muted),
+                      title: Text('Run ${r.number ?? '?'} $what', style: TextStyle(color: muted)),
+                      subtitle: extra.isEmpty ? null : Text(extra),
+                      trailing: Text(_when(it.at), style: TextStyle(color: muted, fontSize: 12)),
+                    );
+                  }
+                  final meta = [
+                    e.type,
+                    e.author,
+                    if (e.run != null) 'run ${e.run}',
+                    if (e.attachments.isNotEmpty) '${e.attachments.length} file${e.attachments.length > 1 ? 's' : ''}',
+                  ].where((x) => x.isNotEmpty).join(' · ');
+                  return ListTile(
+                    leading: Icon(
+                      e.trackable && e.resolved ? Icons.check_circle_outline : Icons.circle,
+                      size: e.trackable && e.resolved ? 18 : 12,
+                      color: _tones[e.color] ?? muted,
+                    ),
+                    title: Text(e.subject.isEmpty ? '(no subject)' : e.subject),
+                    subtitle: Text(meta),
+                    trailing: Text(_when(it.at ?? e.created), style: TextStyle(color: muted, fontSize: 12)),
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(builder: (_) => EntryScreen(host: widget.host, id: e.id, title: e.subject)),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class EntryScreen extends StatefulWidget {
+  const EntryScreen({super.key, required this.host, required this.id, required this.title});
+  final Host host;
+  final String id;
+  final String title;
+  @override
+  State<EntryScreen> createState() => _EntryScreenState();
+}
+
+class _EntryScreenState extends State<EntryScreen> {
+  Entry? _e;
+  final _images = <String, Uint8List>{};
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  Future<void> _load() async {
+    final e = await withWebDaq(context, widget.host, (d) => d.entry(widget.id));
+    if (!mounted || e == null) return;
+    setState(() => _e = e);
+    for (final a in e.attachments.where((a) => a.image && a.size < 8 * 1024 * 1024)) {
+      final b = await withWebDaq(context, widget.host, (d) => d.attachment(e.id, a.name), quiet: true);
+      if (!mounted) return;
+      if (b != null) setState(() => _images[a.name] = b);
+    }
+  }
+
+  Future<void> _openFile(Attachment a) async {
+    final b = await withWebDaq(context, widget.host, (d) => d.attachment(widget.id, a.name));
+    if (b == null) return;
+    final dir = await getTemporaryDirectory();
+    final f = File(p.join(dir.path, 'logbook-${widget.id}', p.basename(a.name)));
+    await f.parent.create(recursive: true);
+    await f.writeAsBytes(b);
+    if (isMobile) {
+      await SharePlus.instance.share(ShareParams(files: [XFile(f.path)]));
+    } else if (!await launchUrl(Uri.file(f.path))) {
+      toast('Saved as ${f.path}');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = _e;
+    final t = Theme.of(context).textTheme;
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title.isEmpty ? 'Entry' : widget.title)),
+      body: e == null
+          ? const Center(child: CircularProgressIndicator())
+          : SelectionArea(
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  Text(e.subject, style: t.titleLarge),
+                  const SizedBox(height: 4),
+                  Text(
+                    [
+                      e.type,
+                      e.author,
+                      _when(e.created),
+                      if (e.run != null) 'run ${e.run}',
+                      if (e.trackable) e.resolved ? 'resolved' : 'open',
+                    ].where((x) => x.isNotEmpty).join(' · '),
+                    style: t.bodySmall?.copyWith(color: muted),
+                  ),
+                  if (e.tags.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Wrap(spacing: 6, children: [for (final g in e.tags) Chip(label: Text(g), visualDensity: VisualDensity.compact)]),
+                    ),
+                  const SizedBox(height: 14),
+                  Text(e.text),
+                  for (final a in e.attachments) ...[
+                    const SizedBox(height: 12),
+                    if (_images[a.name] != null)
+                      GestureDetector(
+                        onTap: () => _openFile(a),
+                        child: ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.memory(_images[a.name]!)),
+                      )
+                    else
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.attach_file, size: 18),
+                        label: Text('${a.name} · ${(a.size / 1024).ceil()} kB'),
+                        onPressed: () => _openFile(a),
+                      ),
+                  ],
+                  if (e.thread.isNotEmpty) ...[
+                    const SizedBox(height: 20),
+                    Text('Thread', style: t.labelLarge?.copyWith(color: muted)),
+                    for (final r in e.thread)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(r.subject),
+                        subtitle: Text([r.author, _when(r.created)].where((x) => x.isNotEmpty).join(' · ')),
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute<void>(builder: (_) => EntryScreen(host: widget.host, id: r.id, title: r.subject)),
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+// ── Overview of every WebDAQ ──────────────────────────────────────────────
+
+class OverviewScreen extends StatefulWidget {
+  const OverviewScreen({super.key});
+  @override
+  State<OverviewScreen> createState() => _OverviewScreenState();
+}
+
+class _OverviewScreenState extends State<OverviewScreen> {
+  final _status = <String, Status>{};
+  final _loading = <String>{};
+
+  List<Host> get _hosts => App.i.store.hosts.where((h) => webdaqForward(h) != null).toList();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _all());
+  }
+
+  /// One after the other, so password questions come one at a time.
+  Future<void> _all() async {
+    for (final h in _hosts) {
+      await _one(h);
+    }
+  }
+
+  Future<void> _one(Host h) async {
+    if (!mounted) return;
+    setState(() => _loading.add(h.id));
+    final s = await withWebDaq(context, h, (d) => d.status());
+    if (!mounted) return;
+    setState(() {
+      _loading.remove(h.id);
+      if (s != null) _status[h.id] = s;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Overview'),
+        actions: [IconButton(tooltip: 'Read again', icon: const Icon(Icons.refresh), onPressed: _all)],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(12),
+        children: [
+          for (final h in _hosts)
+            Card(
+              child: ListTile(
+                contentPadding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
+                title: Text(h.name),
+                subtitle: _summary(_status[h.id], muted),
+                trailing: _loading.contains(h.id)
+                    ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5))
+                    : IconButton(tooltip: 'Read', icon: const Icon(Icons.refresh), onPressed: () => _one(h)),
+                onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => WebDaqScreen(host: h))),
+              ),
+            ),
+          if (_hosts.isEmpty) const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('No WebDAQ in the list.'))),
+        ],
+      ),
+    );
+  }
+
+  Widget _summary(Status? s, Color muted) {
+    if (s == null) return Text('Not read', style: TextStyle(color: muted));
+    final alarms = s.alarms.where((a) => !a.acknowledged).length;
+    final bad = s.devices.where((d) => d.state == 'error' || d.state == 'stale').length;
+    final parts = <(String, Color?)>[
+      (runLine(s), s.running ? _good : null),
+      if (s.running) (rate(s.totalRate), null),
+      if (s.boardsFailed > 0) ('${s.boardsFailed} board error${s.boardsFailed > 1 ? 's' : ''}', _bad),
+      if (s.currentConnected && s.current != null) ('${s.current!.toStringAsFixed(2)} µA', null),
+      if (alarms > 0) ('$alarms alarm${alarms > 1 ? 's' : ''}', _bad),
+      if (bad > 0) ('$bad device${bad > 1 ? 's' : ''} not OK', _warn),
+      if (s.openEntries.isNotEmpty) ('${s.openEntries.length} open', null),
+    ];
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 2,
+        children: [for (final (text, color) in parts) Text(text, style: TextStyle(color: color, fontWeight: color != null ? FontWeight.w500 : null))],
+      ),
+    );
+  }
+}

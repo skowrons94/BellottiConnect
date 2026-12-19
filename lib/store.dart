@@ -32,8 +32,12 @@ class KeychainSecrets implements Secrets {
   Future<String?> passphrase(String id) => _read('keypass:$id');
   Future<void> setPassphrase(String id, String? v) => _write('keypass:$id', v);
 
+  /// The person's WebDAQ API token for this host's WebDAQ.
+  Future<String?> webdaqToken(String id) => _read('webdaq:$id');
+  Future<void> setWebdaqToken(String id, String? v) => _write('webdaq:$id', v);
+
   Future<void> forgetHost(String id) async {
-    for (final k in ['pass:$id', 'key:$id', 'keypass:$id']) {
+    for (final k in ['pass:$id', 'key:$id', 'keypass:$id', 'webdaq:$id']) {
       await _write(k, null);
     }
   }

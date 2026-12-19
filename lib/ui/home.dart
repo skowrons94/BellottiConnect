@@ -12,6 +12,7 @@ import '../store.dart';
 import 'files.dart';
 import 'host_edit.dart';
 import 'terminal.dart';
+import 'webdaq_screen.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -28,6 +29,11 @@ class HomeScreen extends StatelessWidget {
       appBar: AppBar(
         title: const Text('Bellotti Connect'),
         actions: [
+          IconButton(
+            tooltip: 'Overview',
+            icon: const Icon(Icons.space_dashboard_outlined),
+            onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const OverviewScreen())),
+          ),
           PopupMenuButton<String>(
             onSelected: (v) => _menu(context, v),
             itemBuilder: (_) => [
@@ -295,6 +301,22 @@ class HostCard extends StatelessWidget {
                   onPressed: () =>
                       Navigator.push(context, MaterialPageRoute<void>(builder: (_) => TerminalScreen(host: h))),
                 ),
+                if (webdaqForward(h) != null)
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.monitor_heart_outlined, size: 18),
+                    label: const Text('Status'),
+                    onPressed: () =>
+                        Navigator.push(context, MaterialPageRoute<void>(builder: (_) => WebDaqScreen(host: h))),
+                  ),
+                for (final f in h.folders)
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.folder_shared_outlined, size: 18),
+                    label: Text(f.label),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(builder: (_) => FilesScreen(host: h, path: f.path)),
+                    ),
+                  ),
                 for (final f in h.forwards) _ForwardButton(host: h, forward: f, tunnel: app.tunnels.find(h, f)),
               ],
             ),

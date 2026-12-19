@@ -19,8 +19,11 @@ import '../transfer.dart';
 /// There is no delete or rename: the data on these computers are not to be
 /// touched from here.
 class FilesScreen extends StatefulWidget {
-  const FilesScreen({super.key, required this.host});
+  const FilesScreen({super.key, required this.host, this.path});
   final Host host;
+
+  /// Where to open instead of the host's start folder.
+  final String? path;
 
   @override
   State<FilesScreen> createState() => _FilesScreenState();
@@ -74,7 +77,7 @@ class _FilesScreenState extends State<FilesScreen> {
     }
     try {
       _home = await sftp.absolute('.');
-      var start = widget.host.startPath.trim();
+      var start = (widget.path ?? widget.host.startPath).trim();
       if (start.startsWith('~')) start = start.substring(1).replaceFirst(RegExp('^/'), '');
       final want = start.isEmpty ? _home : (start.startsWith('/') ? start : p.posix.join(_home, start));
       try {
