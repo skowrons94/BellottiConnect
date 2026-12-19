@@ -134,7 +134,18 @@ class _Progress {
       final len = RegExp(r'\r\ncontent-length:\s*(\d+)').firstMatch(head);
       _length = len == null ? null : int.parse(len.group(1)!);
     }
-    if (_chunked) return _tail.length == 5 && _tail[0] == 48 && _tail[1] == 13 && _tail[2] == 10 && _tail[3] == 13 && _tail[4] == 10;
+    if (_chunked) {
+      final looks = _tail.length == 5 && _tail[0] == 48 && _tail[1] == 13 && _tail[2] == 10 && _tail[3] == 13 && _tail[4] == 10;
+      if (!looks) return false;
+      // Binary data can end a read with the same bytes: only a body that
+      // parses whole is complete.
+      try {
+        _unchunk(Uint8List.sublistView(all.toBytes(), _bodyStart!));
+        return true;
+      } on HttpError {
+        return false;
+      }
+    }
     return _length != null && all.length - _bodyStart! >= _length!;
   }
 }

@@ -3,6 +3,7 @@
 //   dart run tool/sync_check.dart <key file> <src host> <src dir> <dst host> <dst dir> [user=NAME ...]
 // The password of a host without a key is read from stdin (one line).
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:bellotti_connect/defaults.dart';
 import 'package:bellotti_connect/model.dart';
@@ -44,7 +45,7 @@ Future<void> main(List<String> a) async {
     prompter: _Never(),
   );
   final src = SftpSide(await c.sftp(hosts[a[1]]!));
-  final dst = SftpSide(await c.sftp(hosts[a[3]]!));
+  final dst = SftpSide(await c.sftp(hosts[a[3]]!), shell: await c.client(hosts[a[3]]!));
   Future<List<RunInfo>> compare() async => [for (final r in await runFolders(src, a[2])) await compareRun(src, a[2], dst, a[4], r)];
 
   var runs = await compare();
@@ -53,12 +54,28 @@ Future<void> main(List<String> a) async {
   }
   final pr = SyncProgress();
   final t0 = DateTime.now();
-  await sendRuns(src, a[2], dst, a[4], runs.where((r) => r.state != RunSync.same).toList(), pr);
+  // Small runs only (a check, not a sync).
+  await sendRuns(src, a[2], dst, a[4], runs.where((r) => r.state != RunSync.same && r.bytesToSend < 50e6).toList(), pr);
+  stdout.writeln('failed: ${pr.failed}');
   final secs = DateTime.now().difference(t0).inMilliseconds / 1000;
   stdout.writeln('sent ${pr.runsDone} runs, ${pr.filesDone} files, ${pr.bytesDone} B in ${secs.toStringAsFixed(1)} s');
   runs = await compare();
   for (final r in runs) {
     stdout.writeln('after: ${r.name} ${r.state.name}');
   }
+  // A write onto an existing file must be refused, the file unchanged.
+  final victim = '${a[4]}/never-replaced.txt';
+  await dst.write(victim, Stream.value(Uint8List.fromList('original'.codeUnits)), null);
+  try {
+    await dst.write(victim, Stream.value(Uint8List.fromList('NEW'.codeUnits)), null);
+    stdout.writeln('REPLACED: wrong');
+  } on StateError catch (e) {
+    stdout.writeln('refused: ${e.message}');
+  }
+  final back = String.fromCharCodes(await dst.read(victim).expand((b) => b).toList());
+  stdout.writeln('content still: $back');
+  await dst.sftp.remove(victim);
+  final left = [for (final d in [a[4], ...runs.map((r) => '${a[4]}/${r.name}')]) ...(await dst.list(d).catchError((_) => <Item>[])).where((i) => isTemp(i.name))];
+  stdout.writeln('temporary files left: ${left.length}');
   c.disconnectAll();
 }

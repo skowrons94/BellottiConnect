@@ -5,8 +5,8 @@ import 'package:bellotti_connect/syncs.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
-RunInfo unit(String name, RunSync state) {
-  final f = (rel: '$name/a', size: 1, mtime: 1);
+RunInfo unit(String name, RunSync state, {int mtime = 1}) {
+  final f = (rel: '$name/a', size: 1, mtime: mtime);
   return switch (state) {
     RunSync.missing => RunInfo(name, [f], [f]),
     RunSync.same => RunInfo(name, [f], []),
@@ -69,6 +69,15 @@ void main() {
     expect(await syncs(same: true).refusal(pair(data.path, p.join(link.path, 'copy')), side, side), contains('overlap'));
     expect(await syncs(same: true).refusal(pair(data.path, p.join(root.path, 'elsewhere')), side, side), isNull);
     expect(await syncs().refusal(pair(data.path, data.path), side, side), isNull); // two computers
+  });
+
+  test('anything changed in the last minutes is held back, whatever the run state', () {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final fresh = unit('run6', RunSync.missing, mtime: now - 60);
+    final found2 = [SourceUnits(runs, [unit('run2', RunSync.missing), fresh])];
+    final s = syncs(taking: (known: true, run: null));
+    expect(s.holdReason(pr, found2, fresh), startsWith('Changed in the last'));
+    expect(s.pending(pr, found2).map((c) => c.$2.name), ['run2']);
   });
 
   test('a sync saved by an earlier version keeps its runs folder', () {

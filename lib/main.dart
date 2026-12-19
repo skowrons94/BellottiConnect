@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'app.dart';
 import 'desktop.dart';
+import 'keep_alive.dart';
 import 'shortcuts.dart';
 import 'ui/home.dart';
 import 'ui/webdaq_screen.dart';
@@ -13,6 +14,7 @@ Future<void> main() async {
   await Desktop.i.start();
   await startMobileShortcuts();
   startDaqWatch();
+  startKeepAlive();
 }
 
 const seed = Color(0xFF1F6F8B);

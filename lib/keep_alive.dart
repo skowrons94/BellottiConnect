@@ -1,0 +1,83 @@
+/// Keeps a copy going when the app is not on the screen, as far as each
+/// system allows:
+/// - Android: a foreground service while a copy runs (a "Copying runs"
+///   notification); the app then keeps running in the background.
+/// - Phones: the screen stays on while a copy runs and the app is shown.
+/// - iOS cannot run a long copy in the background: the app must stay open.
+/// - Desktop: closing the window only hides it (desktop.dart).
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import 'app.dart';
+
+@pragma('vm:entry-point')
+void _serviceStart() => FlutterForegroundTask.setTaskHandler(_Idle());
+
+/// The service only keeps the app alive; the copy runs in the app itself.
+class _Idle extends TaskHandler {
+  @override
+  Future<void> onStart(DateTime timestamp, TaskStarter starter) async {}
+  @override
+  void onRepeatEvent(DateTime timestamp) {}
+  @override
+  Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {}
+}
+
+bool _on = false;
+
+void startKeepAlive() {
+  if (!Platform.isAndroid && !Platform.isIOS) return;
+  if (Platform.isAndroid) {
+    FlutterForegroundTask.init(
+      androidNotificationOptions: AndroidNotificationOptions(
+        channelId: 'copies',
+        channelName: 'Copies',
+        channelDescription: 'Shown while runs are being copied.',
+        onlyAlertOnce: true,
+      ),
+      iosNotificationOptions: const IOSNotificationOptions(showNotification: false, playSound: false),
+      foregroundTaskOptions: ForegroundTaskOptions(
+        eventAction: ForegroundTaskEventAction.nothing(),
+        allowWakeLock: true,
+        allowWifiLock: true,
+      ),
+    );
+  }
+  App.i.syncs.changes.listen((_) => _follow());
+}
+
+Future<void> _follow() async {
+  final copying = App.i.syncs.copying;
+  if (copying == _on) return;
+  _on = copying;
+  try {
+    await WakelockPlus.toggle(enable: copying);
+  } catch (_) {}
+  if (!Platform.isAndroid) return;
+  try {
+    if (copying) {
+      if (await FlutterForegroundTask.checkNotificationPermission() != NotificationPermission.granted) {
+        await FlutterForegroundTask.requestNotificationPermission();
+      }
+      if (!await FlutterForegroundTask.isRunningService) {
+        await FlutterForegroundTask.startService(
+          serviceId: 4242,
+          serviceTypes: [ForegroundServiceTypes.dataSync],
+          notificationTitle: 'Copying runs',
+          notificationText: 'Bellotti Connect',
+          callback: _serviceStart,
+        );
+      }
+    } else if (await FlutterForegroundTask.isRunningService) {
+      await FlutterForegroundTask.stopService();
+    }
+  } catch (_) {
+    // No service (an old Android, a refused permission): the copy goes on
+    // while the app is shown.
+  }
+}

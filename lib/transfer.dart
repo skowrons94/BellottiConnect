@@ -25,6 +25,9 @@ class Transfer {
   int filesDone = 0;
   int filesTotal = 0;
   int filesSkipped = 0;
+
+  /// Uploads not made because a file of that name is there (kept).
+  final skippedNames = <String>[];
   String current = '';
 
   /// Download: the file or folder made here, and the one it copies.
@@ -204,13 +207,17 @@ class Transfers {
         }
         try {
           if (t._cancel) return;
+          // Never over a file there: an upload adds, it does not replace.
+          var there = true;
           try {
-            await sftp.rename(tmp, dst); // replaces an older copy (posix-rename)
+            await sftp.stat(dst);
           } on SftpStatusError {
-            // A server without posix-rename does not rename onto a file.
-            try {
-              await sftp.remove(dst);
-            } catch (_) {}
+            there = false;
+          }
+          if (there) {
+            t.filesSkipped++;
+            t.skippedNames.add(p.posix.basename(dst));
+          } else {
             await sftp.rename(tmp, dst);
           }
         } finally {

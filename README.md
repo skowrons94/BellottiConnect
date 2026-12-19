@@ -78,7 +78,19 @@ A DAQ is never a destination. A sync can also repeat every 10, 30 or 60
 minutes while the app is open and both computers are connected.
 
 The data pass through the device running the app, so for large runs use a
-computer at the lab or on the INFN network.
+computer at the lab or on the INFN network. Where a copy keeps going:
+- **Computer**: closing the window only hides it while connected, and the
+  copy goes on (the tray icon brings it back). Quit asks first.
+- **Android**: the app keeps running in the background while a copy runs,
+  with a *Copying runs* notification.
+- **iPhone**: iOS stops a copy soon after the app leaves the screen. Keep
+  it open until the copy ends (the screen stays on meanwhile).
+
+A copy cut short leaves nothing under a real name, and its temporary file
+is removed the next time the drive is reached.
+
+Uploads from **Files** never replace a file that is there, and a DAQ's
+folders offer no upload or new folder.
 
 **Remote desktop**: *Remote Desktop*, *NoMachine* and *VNC* buttons open a
 tunnel and the desktop program (Windows App or mstsc for RDP, the NoMachine

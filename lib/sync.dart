@@ -38,10 +38,15 @@ abstract class Side {
   Stream<Uint8List> read(String path);
   Future<void> mkdirs(String dir);
 
-  /// Writes [path] under a temporary name, then renames it into place. The
-  /// rename happens only if [path] does not exist and [check] passes; a
-  /// failure removes the temporary file and leaves [path] as it was.
-  Future<void> write(String path, Stream<Uint8List> data, int? mtime, {Future<void> Function()? check});
+  /// Writes [path] under a temporary name, then puts it in place, never over
+  /// an existing file, and only if [check] passes; a failure removes the
+  /// temporary file and leaves [path] as it was. [onTemp] hears the
+  /// temporary name (true) and its end (false), so one left by a killed app
+  /// can be removed later.
+  Future<void> write(String path, Stream<Uint8List> data, int? mtime, {Future<void> Function()? check, void Function(String tmp, bool open)? onTemp});
+
+  /// Removes a temporary file this app made (by its exact name).
+  Future<void> removeTemp(String path);
 
   /// The real path (symbolic links resolved), for overlap checks.
   Future<String> real(String path);
@@ -58,8 +63,11 @@ String tempName(String path) {
 bool isTemp(String name) => name.startsWith('.bc-') && name.endsWith('.part');
 
 class SftpSide implements Side {
-  SftpSide(this.sftp);
+  SftpSide(this.sftp, {this.shell});
   final SftpClient sftp;
+
+  /// The same computer's SSH session, for a link that never replaces (ln).
+  final SSHClient? shell;
 
   @override
   Future<List<Item>> list(String dir) async => [
@@ -98,9 +106,10 @@ class SftpSide implements Side {
   }
 
   @override
-  Future<void> write(String path, Stream<Uint8List> data, int? mtime, {Future<void> Function()? check}) async {
+  Future<void> write(String path, Stream<Uint8List> data, int? mtime, {Future<void> Function()? check, void Function(String tmp, bool open)? onTemp}) async {
     final tmp = tempName(path);
-    var renamed = false;
+    var done = false;
+    onTemp?.call(tmp, true);
     try {
       final f = await sftp.open(tmp, mode: SftpFileOpenMode.create | SftpFileOpenMode.exclusive | SftpFileOpenMode.write);
       try {
@@ -114,21 +123,61 @@ class SftpSide implements Side {
         await f.close();
       }
       await check?.call();
-      // posix-rename would replace a file there: never do that.
-      if (await stat(path) != null) throw StateError('${p.posix.basename(path)} appeared on the destination meanwhile: kept.');
-      await sftp.rename(tmp, path);
-      renamed = true;
+      await _place(tmp, path);
+      done = true;
     } finally {
-      if (!renamed) {
+      if (!done) {
         try {
           await sftp.remove(tmp); // only the temporary file this call made
         } catch (_) {}
       }
+      onTemp?.call(tmp, false);
     }
+  }
+
+  /// Puts [tmp] in place as [path] without ever replacing a file there. A
+  /// hard link fails when the name exists, atomically, also on NFS; SFTP's
+  /// rename (posix-rename) would replace it. Without a shell, or on a drive
+  /// without hard links: a check just before the rename.
+  Future<void> _place(String tmp, String path) async {
+    final appeared = StateError('${p.posix.basename(path)} appeared on the destination meanwhile: kept.');
+    if (shell != null) {
+      final r = await runQuiet(shell!, "ln -- ${shellQuote(tmp)} ${shellQuote(path)}");
+      if (r.code == 0) {
+        await sftp.remove(tmp);
+        return;
+      }
+      if (r.err.contains('File exists') || await stat(path) != null) throw appeared;
+      // No hard links here (or no ln): fall back below.
+    }
+    if (await stat(path) != null) throw appeared;
+    await sftp.rename(tmp, path);
+  }
+
+  @override
+  Future<void> removeTemp(String path) async {
+    if (!isTemp(p.posix.basename(path))) return;
+    try {
+      await sftp.remove(path);
+    } catch (_) {}
   }
 
   @override
   Future<String> real(String path) => sftp.absolute(path);
+}
+
+/// [s] as one shell word.
+String shellQuote(String s) => "'${s.replaceAll("'", "'\\''")}'";
+
+/// Runs [command] (exit code, stderr), with a time limit.
+Future<({int code, String err})> runQuiet(SSHClient c, String command) async {
+  final s = await c.execute(command);
+  final err = StringBuffer();
+  final sub = s.stderr.listen((b) => err.write(String.fromCharCodes(b)));
+  await s.stdout.drain<void>();
+  await s.done.timeout(const Duration(seconds: 30));
+  await sub.cancel();
+  return (code: s.exitCode ?? -1, err: err.toString());
 }
 
 /// This device's files (for tests, and for a destination here).
@@ -155,8 +204,9 @@ class LocalSide implements Side {
   Future<void> mkdirs(String dir) => Directory(dir).create(recursive: true);
 
   @override
-  Future<void> write(String path, Stream<Uint8List> data, int? mtime, {Future<void> Function()? check}) async {
+  Future<void> write(String path, Stream<Uint8List> data, int? mtime, {Future<void> Function()? check, void Function(String tmp, bool open)? onTemp}) async {
     final tmp = File(tempName(path));
+    onTemp?.call(tmp.path, true);
     try {
       final sink = tmp.openWrite();
       Object? error;
@@ -178,10 +228,23 @@ class LocalSide implements Side {
       if (await FileSystemEntity.type(path, followLinks: false) != FileSystemEntityType.notFound) {
         throw StateError('${p.basename(path)} appeared on the destination meanwhile: kept.');
       }
+      // Tests only: a check before the rename (the drives use ln, above).
+      if (await FileSystemEntity.type(path, followLinks: false) != FileSystemEntityType.notFound) {
+        throw StateError('${p.basename(path)} appeared on the destination meanwhile: kept.');
+      }
       await tmp.rename(path);
     } finally {
       if (await tmp.exists()) await tmp.delete();
+      onTemp?.call(tmp.path, false);
     }
+  }
+
+  @override
+  Future<void> removeTemp(String path) async {
+    if (!isTemp(p.basename(path))) return;
+    try {
+      await File(path).delete();
+    } catch (_) {}
   }
 
   @override
@@ -317,7 +380,14 @@ Future<Map<String, Item>> _listing(Side side, String dir) async {
 class SyncProgress {
   int bytesDone = 0, bytesTotal = 0, filesDone = 0, filesTotal = 0, runsDone = 0;
   String current = '';
-  bool cancelled = false;
+  bool _cancelled = false;
+  final _stop = Completer<void>();
+  bool get cancelled => _cancelled;
+  set cancelled(bool v) {
+    if (!v) return;
+    _cancelled = true;
+    if (!_stop.isCompleted) _stop.complete(); // ends a copy waiting on the network
+  }
 
   /// Files not copied, with the reason (the others go on).
   final failed = <String>[];
@@ -334,6 +404,8 @@ Future<void> sendRuns(
   List<RunInfo> runs,
   SyncProgress pr, {
   void Function()? onProgress,
+  void Function(String tmp, bool open)? onTemp,
+  Duration stall = const Duration(seconds: 60),
 }) async {
   // A job over several sources sets its totals itself, before.
   if (pr.bytesTotal == 0 && pr.filesTotal == 0) {
@@ -370,15 +442,36 @@ Future<void> sendRuns(
         }
       }
 
+      // Stop, or no byte for [stall] (a network gone silent), ends the wait
+      // at once; the copy left behind is never put in place unless whole
+      // and checked, and its temporary file is known (onTemp).
+      final stalled = Completer<void>();
+      var last = n;
+      var quiet = 0;
+      final ticker = Timer.periodic(Duration(milliseconds: stall.inMilliseconds ~/ 4 + 1), (_) {
+        if (n != last) {
+          last = n;
+          quiet = 0;
+        } else if (++quiet >= 4 && !stalled.isCompleted) {
+          stalled.completeError(StateError('no data for ${stall.inSeconds} s (network?)'));
+        }
+      });
       try {
         if (made.add(dir)) await dst.mkdirs(dir);
-        await dst.write(to, data(), f.mtime, check: unchanged);
+        await Future.any([
+          dst.write(to, data(), f.mtime, check: unchanged, onTemp: onTemp),
+          stalled.future,
+          pr._stop.future.then((_) => throw const _Cancelled()),
+        ]);
         pr.filesDone++;
       } on _Cancelled {
         return;
       } catch (e) {
         if (pr.cancelled) return;
         pr.failed.add('${f.rel}: ${e is SftpStatusError ? e.message : e is StateError ? e.message : e}');
+      }
+      finally {
+        ticker.cancel();
       }
       pr.bytesDone = base + f.size;
       onProgress?.call();

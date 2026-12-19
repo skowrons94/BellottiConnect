@@ -115,6 +115,7 @@ class _WriteEntryScreenState extends State<WriteEntryScreen> {
     if (ok != true) return;
     if (failed.isNotEmpty) {
       toast('Written, but not attached: ${failed.join(', ')}. Send again to retry them.', error: true);
+      setState(() {});
       return;
     }
     toast('Written.');
@@ -157,18 +158,24 @@ class _WriteEntryScreenState extends State<WriteEntryScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          if (_id != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text('Written. Send attaches the files left.', style: TextStyle(color: Theme.of(context).colorScheme.primary)),
+            ),
           if (_types.isNotEmpty)
             DropdownButtonFormField<String>(
               initialValue: _type,
               decoration: const InputDecoration(labelText: 'Type'),
               items: [for (final (v, l) in _types) DropdownMenuItem(value: v, child: Text(l))],
-              onChanged: (v) => setState(() => _type = v),
+              onChanged: _id != null ? null : (v) => setState(() => _type = v),
             ),
           const SizedBox(height: 12),
-          TextField(controller: _subject, decoration: const InputDecoration(labelText: 'Subject'), textCapitalization: TextCapitalization.sentences),
+          TextField(controller: _subject, enabled: _id == null, decoration: const InputDecoration(labelText: 'Subject'), textCapitalization: TextCapitalization.sentences),
           const SizedBox(height: 12),
           TextField(
             controller: _text,
+            enabled: _id == null,
             minLines: 5,
             maxLines: 14,
             textCapitalization: TextCapitalization.sentences,
@@ -178,10 +185,10 @@ class _WriteEntryScreenState extends State<WriteEntryScreen> {
           Row(
             children: [
               Expanded(
-                child: TextField(controller: _run, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Run')),
+                child: TextField(controller: _run, enabled: _id == null, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Run')),
               ),
               const SizedBox(width: 12),
-              Expanded(flex: 2, child: TextField(controller: _tags, decoration: const InputDecoration(labelText: 'Tags, comma separated'))),
+              Expanded(flex: 2, child: TextField(controller: _tags, enabled: _id == null, decoration: const InputDecoration(labelText: 'Tags, comma separated'))),
             ],
           ),
           const SizedBox(height: 16),

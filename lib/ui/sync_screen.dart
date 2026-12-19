@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:material_ui/material_ui.dart';
@@ -157,6 +158,8 @@ class _JobProgress extends StatelessWidget {
           style: t.bodySmall,
         ),
         if (pr.current.isNotEmpty) Text(pr.current, style: t.bodySmall, overflow: TextOverflow.ellipsis),
+        // iOS stops a copy soon after the app leaves the screen.
+        if (Platform.isIOS) Text('Keep the app open until it ends.', style: t.bodySmall),
       ],
     );
   }
@@ -572,11 +575,10 @@ class _SyncRunsScreenState extends State<SyncRunsScreen> {
   /// Chosen, copyable, and not the run being taken.
   List<(SyncSource, RunInfo)> get _picked {
     final found = _found ?? const <SourceUnits>[];
-    final t = App.i.syncs.takingRun(pair.srcHost);
     return [
       for (final g in found)
         for (final u in g.units)
-          if (_copyable(u) && _chosen.contains(_key(g.source, u)) && !(t.known && App.i.syncs.heldBack(pair, found, u))) (g.source, u),
+          if (_copyable(u) && _chosen.contains(_key(g.source, u)) && !App.i.syncs.heldBack(pair, found, u)) (g.source, u),
     ];
   }
 
@@ -586,7 +588,7 @@ class _SyncRunsScreenState extends State<SyncRunsScreen> {
     if (how == 'pending') _chosen.addAll(App.i.syncs.pending(pair, found).map((c) => _key(c.$1, c.$2)));
     if (how == 'all') {
       for (final g in found) {
-        _chosen.addAll([for (final u in g.units) if (_copyable(u)) _key(g.source, u)]);
+        _chosen.addAll([for (final u in g.units) if (_copyable(u) && !App.i.syncs.heldBack(pair, found, u)) _key(g.source, u)]);
       }
     }
   });
@@ -610,8 +612,7 @@ class _SyncRunsScreenState extends State<SyncRunsScreen> {
             enabled: found != null && job == null,
             onSelected: _choose,
             itemBuilder: (_) => const [
-              PopupMenuItem(value: 'pending', child: Text('Choose the new ones')),
-              PopupMenuItem(value: 'all', child: Text('Choose all that differ')),
+              PopupMenuItem(value: 'all', child: Text('Choose all with something missing')),
               PopupMenuItem(value: 'none', child: Text('Choose none')),
             ],
           ),
@@ -681,26 +682,22 @@ class _SyncRunsScreenState extends State<SyncRunsScreen> {
   }
 
   Widget _unitTile(SyncSource s, RunInfo u, bool busy, List<SourceUnits> found, ColorScheme scheme) {
-    final t = App.i.syncs.takingRun(pair.srcHost);
-    final held = App.i.syncs.heldBack(pair, found, u);
-    final taking = held && t.known; // known to be written now: never copied
+    final hold = App.i.syncs.holdReason(pair, found, u);
     final conflicts = u.conflicts.isEmpty ? '' : ' · ${u.conflicts.length} differ on the drive, kept';
     final links = u.links == 0 ? '' : ' · ${u.links} link${u.links == 1 ? '' : 's'} not copied';
     final (label, color) = switch (u.state) {
-      _ when taking && u.state != RunSync.same => ('Being taken', warn(context)),
       RunSync.same => ('Copied$links', good(context)),
       RunSync.conflict => ('${u.conflicts.length} file${u.conflicts.length == 1 ? '' : 's'} differ on the drive, kept$links', bad(context)),
-      RunSync.missing => ('${held ? 'Newest, may be running · ' : 'New · '}${humanBytes(u.bytes)}$links', held ? warn(context) : scheme.primary),
-      RunSync.partial => (
-        '${held ? 'Newest, may be running · ' : ''}${u.toSend.length} of ${u.files.length} files missing · ${humanBytes(u.bytesToSend)}$conflicts$links',
-        held ? warn(context) : scheme.primary,
-      ),
+      _ when hold != null => ('$hold · ${humanBytes(u.bytesToSend)}', warn(context)),
+      RunSync.missing => ('New · ${humanBytes(u.bytes)}$links', scheme.primary),
+      RunSync.partial => ('${u.toSend.length} of ${u.files.length} files missing · ${humanBytes(u.bytesToSend)}$conflicts$links', scheme.primary),
     };
     final copyable = u.state == RunSync.missing || u.state == RunSync.partial;
-    final can = copyable && !busy && !taking;
+    // Held back: it may still be written, and a copy is never replaced.
+    final can = copyable && !busy && hold == null;
     final k = _key(s, u);
     return CheckboxListTile(
-      value: copyable ? (_chosen.contains(k) && !taking) : u.state == RunSync.same,
+      value: copyable ? (_chosen.contains(k) && hold == null) : u.state == RunSync.same,
       onChanged: can ? (v) => setState(() => v == true ? _chosen.add(k) : _chosen.remove(k)) : null,
       title: Text(u.name),
       subtitle: Text(label, style: TextStyle(color: color)),

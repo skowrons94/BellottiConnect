@@ -7,6 +7,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 /// A source whose one file grows while it is read (the run being taken).
+/// A source that stops sending after its first chunk (a network gone silent).
+class Silent extends LocalSide {
+  @override
+  Stream<Uint8List> read(String path) async* {
+    yield Uint8List.fromList([1]);
+    await Completer<void>().future; // never more
+  }
+}
+
 class Growing extends LocalSide {
   Growing(this.file);
   final String file;
@@ -112,6 +121,28 @@ void main() {
     expect(Directory(p.join(dst, 'run3')).listSync(), isEmpty); // no temporary file left
     expect(pr.failed.single, startsWith('run3/data.bin'));
     expect(File(p.join(dst, 'run10/data.bin')).readAsStringSync(), 'bbbbbbbb');
+  });
+
+  test('a silent source fails the file after the stall limit; Stop ends the wait at once', () async {
+    final runs = await compareAll();
+    final pr = SyncProgress();
+    final temps = <String>{};
+    await sendRuns(Silent(), src, side, dst, [runs[1]], pr, stall: const Duration(milliseconds: 400), onTemp: (t, open) => open ? temps.add(t) : temps.remove(t));
+    expect(pr.failed.single, contains('no data'));
+    expect(File(p.join(dst, 'run3/data.bin')).existsSync(), isFalse);
+    final stop = SyncProgress();
+    final going = sendRuns(Silent(), src, side, dst, [runs[2]], stop, stall: const Duration(minutes: 5));
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    stop.cancelled = true;
+    await going.timeout(const Duration(seconds: 2)); // not five minutes
+  });
+
+  test('only a recorded temporary file of this app is ever removed', () async {
+    final mine = File(p.join(dst, '.bc-x.1.part'))..writeAsStringSync('half');
+    final other = File(p.join(dst, 'x.part'))..writeAsStringSync('someone else');
+    await side.removeTemp(other.path);
+    await side.removeTemp(mine.path);
+    expect((mine.existsSync(), other.existsSync()), (false, true));
   });
 
   test('cancel stops between chunks without leaving a file', () async {

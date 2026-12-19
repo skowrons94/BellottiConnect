@@ -36,10 +36,15 @@ class Desktop {
     _window = wm.WindowManager.instance.getCurrent();
     _window?.addListener((e) {
       // Closing while something is connected only hides the window: tunnels
-      // keep running, the tray menu brings it back. Otherwise it quits.
-      if (e is wm.WindowCloseRequestedEvent && _icon != null && _busy) {
+      // and copies keep running, the tray menu brings it back. Without a
+      // tray, a running copy is asked about first. Otherwise it quits.
+      if (e is! wm.WindowCloseRequestedEvent) return;
+      if (_icon != null && _busy) {
         e.request.cancel();
         _window?.hide();
+      } else if (App.i.syncs.copying) {
+        e.request.cancel();
+        quit();
       }
     });
     try {
@@ -89,6 +94,10 @@ class Desktop {
   }
 
   Future<void> quit() async {
+    if (App.i.syncs.copying) {
+      await show();
+      if (!await stopCopiesFirst(null, action: 'Quit')) return;
+    }
     await App.i.tunnels.stopAll();
     App.i.connections.disconnectAll();
     exit(0);
@@ -158,6 +167,8 @@ class Desktop {
         root,
         'Disconnect all',
         onClick: () async {
+          if (app.syncs.copying) await show();
+          if (!await stopCopiesFirst(null, action: 'Disconnect')) return;
           await app.tunnels.stopAll();
           app.connections.disconnectAll();
         },
@@ -195,7 +206,10 @@ class Desktop {
     }
     if (app.connections.isConnected(h.id)) {
       m.addSeparator();
-      item(m, 'Disconnect', onClick: () => app.connections.disconnect(h.id));
+      item(m, 'Disconnect', onClick: () async {
+        if (app.syncs.uses(h.id)) await show();
+        if (await stopCopiesFirst(null, hostId: h.id, action: 'Disconnect')) app.connections.disconnect(h.id);
+      });
     }
     return m;
   }

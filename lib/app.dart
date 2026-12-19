@@ -30,16 +30,34 @@ class App {
         if (h == null) throw StateError('"$id" is no longer in the list.');
         return connections.sftp(h);
       },
+      shell: (id) {
+        final h = store.byId[id];
+        if (h == null) throw StateError('"$id" is no longer in the list.');
+        return connections.client(h);
+      },
+      loadTemps: () => store.prefs['syncTemps'] as List?,
+      saveTemps: (l) => store.setPref('syncTemps', l),
       connected: connections.isConnected,
       load: () => store.prefs['syncs'] as List?,
       save: (l) => store.setPref('syncs', l),
       takingRun: (id) {
         final s = daq[id];
         // Only a fresh reading: an old one could name a run long finished.
-        if (s == null || DateTime.now().difference(s.at).inMinutes >= 15) return (known: false, run: null);
+        // Only a fresh reading whose run part was read: a failed read is
+        // not "idle", and an old one could name a run long finished.
+        if (s == null || s.gaps.containsKey('run') || DateTime.now().difference(s.at).inMinutes >= 2) {
+          return (known: false, run: null);
+        }
         return (known: true, run: s.running ? s.run : null);
       },
-      isDaq: (id) => store.byId[id]?.forwards.any((f) => f.label.toLowerCase() == 'webdaq') ?? false,
+      // A DAQ, or another entry for the same computer as one.
+      isDaq: (id) {
+        bool daq(Host h) => h.forwards.any((f) => f.label.toLowerCase() == 'webdaq');
+        final h = store.byId[id];
+        if (h == null) return false;
+        return daq(h) ||
+            store.hosts.any((o) => daq(o) && o.hostname.toLowerCase() == h.hostname.toLowerCase() && o.port == h.port);
+      },
       sameMachine: (a, b) {
         final x = store.byId[a], y = store.byId[b];
         return a == b || (x != null && y != null && x.hostname.toLowerCase() == y.hostname.toLowerCase() && x.port == y.port);
@@ -229,7 +247,8 @@ Future<T?> withHost<T>(
     return null;
   }
   for (final h in chain) {
-    if (h.username.trim().isNotEmpty) continue;
+    // A computer without SSH (a Windows PC) has no user name to ask.
+    if (h.username.trim().isNotEmpty || !h.shell) continue;
     if (!context.mounted) return null;
     final name = await askText(context, title: h.name, label: 'Your user name on ${h.hostname}');
     if (name == null || name.trim().isEmpty) return null;
@@ -291,4 +310,17 @@ Future<bool> confirm(BuildContext context, String title, String text, {String ok
     ),
   );
   return r == true;
+}
+
+/// Before something that ends connections: if a copy is running, asks, and
+/// stops it (files copied so far stay). False: leave everything as it is.
+Future<bool> stopCopiesFirst(BuildContext? context, {String? hostId, String action = 'Stop'}) async {
+  final syncs = App.i.syncs;
+  final busy = hostId == null ? syncs.copying : syncs.uses(hostId);
+  if (!busy) return true;
+  final ctx = context ?? navigatorKey.currentContext;
+  if (ctx == null || !ctx.mounted) return false;
+  if (!await confirm(ctx, 'A copy is running', '$action stops it. Files copied so far stay.', ok: action)) return false;
+  await syncs.stopAll();
+  return true;
 }

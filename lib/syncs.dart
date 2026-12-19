@@ -117,6 +117,9 @@ class SyncJob {
 class Syncs {
   Syncs({
     required this.sftp,
+    this.shell,
+    this.loadTemps,
+    this.saveTemps,
     required this.connected,
     required this.load,
     required this.save,
@@ -127,6 +130,22 @@ class Syncs {
 
   /// The SFTP session of a host (connecting, maybe asking for a password).
   final Future<SftpClient> Function(String hostId) sftp;
+
+  /// Its SSH session: for the source's clock (date) and a placement that
+  /// never replaces (ln) on the destination. Optional (tests).
+  final Future<SSHClient> Function(String hostId)? shell;
+
+  /// The temporary files of copies in progress, by host, kept on the device
+  /// so one left by a killed app is removed (by its exact name) later.
+  final List<dynamic>? Function()? loadTemps;
+  final Future<void> Function(List<Map<String, String>>)? saveTemps;
+  final _temps = <({String host, String path})>{};
+
+  /// How recent a change holds a unit back: it may still be written.
+  static const quiet = Duration(minutes: 10);
+
+  /// The source's clock at the last compare (seconds), by pair.
+  final _srcNow = <String, int>{};
 
   /// Whether a host is connected now (a repeat never connects by itself).
   final bool Function(String hostId) connected;
@@ -155,6 +174,12 @@ class Syncs {
     pairs
       ..clear()
       ..addAll([for (final j in load() ?? const []) SyncPair.fromJson(Map<String, dynamic>.from(j as Map))]);
+    _temps
+      ..clear()
+      ..addAll([
+        for (final t in loadTemps?.call() ?? const [])
+          if (t is Map && t['host'] is String && t['path'] is String) (host: t['host'] as String, path: t['path'] as String),
+      ]);
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(minutes: 1), (_) => repeatDue());
   }
@@ -189,6 +214,57 @@ class Syncs {
   }
 
   SyncJob? runningFor(SyncPair p) => jobs.where((j) => j.pair.id == p.id && j.running).firstOrNull;
+  bool get copying => jobs.any((j) => j.running);
+  bool uses(String hostId) => jobs.any((j) => j.running && (j.pair.srcHost == hostId || j.pair.dstHost == hostId));
+
+  /// Stops every copy and waits (a little) for each to clean up its
+  /// temporary file and note its result.
+  Future<void> stopAll() async {
+    for (final j in jobs.where((j) => j.running)) {
+      j.cancel();
+    }
+    for (var i = 0; i < 50 && copying; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
+  void _noteTemp(String host, String path, bool open) {
+    open ? _temps.add((host: host, path: path)) : _temps.remove((host: host, path: path));
+    saveTemps?.call([for (final t in _temps) {'host': t.host, 'path': t.path}]);
+  }
+
+  /// Removes the temporary files a killed copy left on [host] (only those
+  /// this app recorded, by exact name), unless a copy is writing now.
+  Future<void> _cleanTemps(String host, Side side) async {
+    if (copying) return;
+    for (final t in [..._temps.where((t) => t.host == host)]) {
+      await side.removeTemp(t.path);
+      _noteTemp(t.host, t.path, false);
+    }
+  }
+
+  Future<SftpSide> _side(String host) async {
+    final c = await sftp(host);
+    SSHClient? sh;
+    try {
+      sh = await shell?.call(host);
+    } catch (_) {}
+    return SftpSide(c, shell: sh);
+  }
+
+  /// The source computer's clock (seconds): recent changes are judged by
+  /// it, not by this device's.
+  Future<int> _clock(String host) async {
+    try {
+      final sh = await shell?.call(host);
+      if (sh != null) {
+        final out = String.fromCharCodes(await sh.run('date +%s').timeout(const Duration(seconds: 15))).trim();
+        final v = int.tryParse(out);
+        if (v != null) return v;
+      }
+    } catch (_) {}
+    return DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  }
 
   /// Why [pair] may not run, or null: a DAQ as destination, or folders that
   /// overlap on one computer (real paths, links resolved).
@@ -222,8 +298,10 @@ class Syncs {
 
   /// Every unit of every source of [pair], with what it needs at the destination.
   Future<List<SourceUnits>> compare(SyncPair pair, {void Function(int done, int unused)? onRun}) async {
-    final src = SftpSide(await sftp(pair.srcHost));
-    final dst = SftpSide(await sftp(pair.dstHost));
+    final src = await _side(pair.srcHost);
+    final dst = await _side(pair.dstHost);
+    await _cleanTemps(pair.dstHost, dst);
+    _srcNow[pair.id] = await _clock(pair.srcHost);
     if (await dst.stat(pair.dstDir) == null) {
       throw StateError('${pair.dstDir} does not exist on the destination. Make it first, or choose another.');
     }
@@ -268,9 +346,10 @@ class Syncs {
     () async {
       final pr = job.progress;
       try {
-        final src = SftpSide(await sftp(pair.srcHost));
-        final dst = SftpSide(await sftp(pair.dstHost));
+        final src = await _side(pair.srcHost);
+        final dst = await _side(pair.dstHost);
         final no = await refusal(pair, src, dst);
+        _srcNow[pair.id] = await _clock(pair.srcHost);
         if (no != null) throw StateError(no);
         final fresh = <(SyncSource, RunInfo)>[];
         for (final (s, u) in chosen) {
@@ -278,7 +357,9 @@ class Syncs {
           final base = s.isFile ? p.posix.dirname(s.path) : s.path;
           pr.current = 'Comparing ${u.name}';
           changed(force: false);
-          fresh.add((s, await compareRun(src, base, dst, pair.dstFor(s), u.name)));
+          final now = await compareRun(src, base, dst, pair.dstFor(s), u.name);
+          // Held back now (it started being written): not copied.
+          if (holdReason(pair, const [], now, newest: false) == null) fresh.add((s, now));
         }
         pr.current = '';
         pr.filesTotal = fresh.fold(0, (a, c) => a + c.$2.toSend.length);
@@ -287,7 +368,16 @@ class Syncs {
           final mine = [for (final (from, u) in fresh) if (from.path == s.path && from.kind == s.kind) u];
           if (mine.isEmpty || pr.cancelled) continue;
           final base = s.isFile ? p.posix.dirname(s.path) : s.path;
-          await sendRuns(src, base, dst, pair.dstFor(s), mine, pr, onProgress: () => changed(force: false));
+          await sendRuns(
+            src,
+            base,
+            dst,
+            pair.dstFor(s),
+            mine,
+            pr,
+            onProgress: () => changed(force: false),
+            onTemp: (tmp, open) => _noteTemp(pair.dstHost, tmp, open),
+          );
         }
         job.state = pr.cancelled ? JobState.cancelled : (pr.failed.isEmpty ? JobState.done : JobState.failed);
         if (pr.failed.isNotEmpty) {
@@ -313,20 +403,32 @@ class Syncs {
     return job;
   }
 
-  /// The unit a copy must not take now: the run being taken; or, when that
-  /// is not known, the newest run (it may still be written).
-  bool heldBack(SyncPair pair, List<SourceUnits> found, RunInfo u) {
+  /// Why [u] must not be copied now, or null:
+  /// - the run the DAQ is taking (a fresh reading);
+  /// - anything changed in the last [quiet] by the source's clock (a run
+  ///   just started or stopped, a ROOT file being written, a database);
+  /// - when the DAQ's state is not known, the newest run.
+  /// A copy made too early would be kept short for ever: a file that is on
+  /// the destination is never replaced.
+  /// [newest]: apply the last rule (only with the whole list in [found]).
+  String? holdReason(SyncPair pair, List<SourceUnits> found, RunInfo u, {bool newest = true}) {
     final t = takingRun(pair.srcHost);
     final n = runNumber(u.name);
-    if (n == null) return false;
-    if (t.known) return t.run != null && n == t.run;
-    final newest = [
-      for (final g in found)
-        for (final x in g.units)
-          ?runNumber(x.name),
-    ].fold<int?>(null, (a, b) => a == null || b > a ? b : a);
-    return n == newest;
+    if (t.known && t.run != null && n == t.run) return 'Being taken';
+    final now = _srcNow[pair.id] ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final changed = u.newest;
+    if (changed != null && now - changed < quiet.inSeconds) return 'Changed in the last ${quiet.inMinutes} min';
+    if (newest && !t.known && n != null) {
+      final top = [
+        for (final g in found)
+          for (final x in g.units) ?runNumber(x.name),
+      ].fold<int?>(null, (a, b) => a == null || b > a ? b : a);
+      if (n == top) return 'Newest, may be running';
+    }
+    return null;
   }
+
+  bool heldBack(SyncPair pair, List<SourceUnits> found, RunInfo u) => holdReason(pair, found, u) != null;
 
   /// What a "copy all" takes: every unit with something missing, except
   /// the ones held back.

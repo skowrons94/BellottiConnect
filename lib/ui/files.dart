@@ -228,6 +228,8 @@ class _FilesScreenState extends State<FilesScreen> {
     }
   }
 
+  bool get _daq => App.i.syncs.isDaq(widget.host.id);
+
   @override
   Widget build(BuildContext context) {
     final visible = _showHidden ? _entries : _entries.where((e) => !e.filename.startsWith('.')).toList();
@@ -236,8 +238,9 @@ class _FilesScreenState extends State<FilesScreen> {
       appBar: AppBar(
         title: Text(widget.host.name),
         actions: [
-          IconButton(tooltip: 'Upload files', icon: const Icon(Icons.upload_file), onPressed: _uploadFiles),
-          if (!isMobile)
+          // A DAQ's files are not changed from here: no upload, no new folder.
+          if (!_daq) IconButton(tooltip: 'Upload files', icon: const Icon(Icons.upload_file), onPressed: _uploadFiles),
+          if (!isMobile && !_daq)
             IconButton(
               tooltip: 'Upload a folder',
               icon: const Icon(Icons.drive_folder_upload),
@@ -260,7 +263,7 @@ class _FilesScreenState extends State<FilesScreen> {
               }
             },
             itemBuilder: (_) => [
-              const PopupMenuItem(value: 'mkdir', child: Text('New folder')),
+              if (!_daq) const PopupMenuItem(value: 'mkdir', child: Text('New folder')),
               const PopupMenuItem(value: 'goto', child: Text('Go to folder…')),
               const PopupMenuItem(value: 'home', child: Text('Home folder')),
               const PopupMenuItem(value: 'copy', child: Text('Copy this path')),
@@ -391,7 +394,7 @@ class TransfersPanel extends StatelessWidget {
             : '${t.filesDone}/${t.filesTotal} files · ${humanBytes(t.bytesDone)} of ${humanBytes(t.bytesTotal)}',
       TransferState.done =>
         'Done · ${t.filesTotal} files, ${humanBytes(t.bytesTotal)}'
-            '${t.filesSkipped > 0 ? ' (${t.filesSkipped} already here)' : ''}',
+            '${t.filesSkipped == 0 ? '' : t.upload ? ' · not replaced, already there: ${t.skippedNames.take(3).join(', ')}${t.skippedNames.length > 3 ? '…' : ''}' : ' (${t.filesSkipped} already here)'}',
       TransferState.failed => 'Failed: ${t.error}',
       TransferState.cancelled => 'Cancelled',
     };

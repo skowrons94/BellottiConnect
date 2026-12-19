@@ -148,6 +148,7 @@ class HomeScreen extends StatelessWidget {
       case final t when t.startsWith('theme:'):
         await app.setThemeMode(ThemeMode.values.byName(t.substring(6)));
       case 'disconnect':
+        if (!await stopCopiesFirst(context, action: 'Disconnect')) return;
         await app.tunnels.stopAll();
         app.connections.disconnectAll();
       case 'forget':
@@ -293,7 +294,9 @@ class _TunnelsCard extends StatelessWidget {
                 dense: true,
                 leading: const Icon(Icons.swap_horiz),
                 title: Text('${t.forward.label} · ${t.host.name}'),
-                subtitle: Text('localhost:${t.localPort} → ${t.forward.remoteHost}:${t.forward.remotePort}'),
+                subtitle: Text(
+                  'localhost:${t.localPort} → ${t.host.shell ? t.forward.remoteHost : t.host.hostname}:${t.forward.remotePort}',
+                ),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -433,7 +436,7 @@ class HostCard extends StatelessWidget {
       case 'connect':
         await withHost(context, h, () => app.connections.client(h));
       case 'disconnect':
-        app.connections.disconnect(h.id);
+        if (await stopCopiesFirst(context, hostId: h.id, action: 'Disconnect')) app.connections.disconnect(h.id);
       case 'edit':
         await editHost(context, h);
       case 'command':
