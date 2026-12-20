@@ -14,6 +14,7 @@ import '../ssh.dart';
 import '../store.dart';
 import '../webdaq.dart';
 import 'files.dart';
+import 'experiments_screen.dart';
 import 'host_edit.dart';
 import 'sync_screen.dart';
 import 'terminal.dart';
@@ -34,6 +35,11 @@ class HomeScreen extends StatelessWidget {
       appBar: AppBar(
         title: const Text('Bellotti Connect'),
         actions: [
+          IconButton(
+            tooltip: 'Experiments',
+            icon: const Icon(Icons.science_outlined),
+            onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const ExperimentsScreen())),
+          ),
           IconButton(
             tooltip: 'Sync runs',
             icon: const Icon(Icons.sync),
