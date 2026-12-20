@@ -103,7 +103,6 @@ void main() {
     expect(await syncs().refusal(pair(data.path, p.join(data.path, 'copy')), a, a), contains('overlap'));
     // Another entry for a DAQ seen before is refused as well.
     final seen = syncs(machines: [b.id])..start();
-    addTearDown(seen.dispose);
     expect(await seen.refusal(pair(data.path, '/x'), a, b), contains('DAQ'));
     // Not a folder to copy: /.
     expect(await syncs().refusal(pair('/', '/x'), a, b), startsWith('Not a source'));
@@ -123,7 +122,6 @@ void main() {
     addTearDown(() => root.deleteSync(recursive: true));
     final f = File(p.join(root.path, '.bc-a.1.part'))..writeAsStringSync('half');
     final s = syncs(temps: [{'host': 'b', 'path': f.path}, {'host': 'c', 'path': '/elsewhere/.bc-x.1.part'}])..start();
-    addTearDown(s.dispose);
     await s.cleanTemps('b', Stuck());
     expect(s.tempsOn('b'), [f.path]); // not removed: still recorded
     await s.cleanTemps('b', LocalSide());
@@ -134,8 +132,7 @@ void main() {
 
   test('a running copy uses the hosts on its way', () {
     final s = syncs()..start();
-    addTearDown(s.dispose);
-    final job = SyncJob(pair('/a', '/b'), auto: false)..state = JobState.copying;
+    final job = SyncJob(pair('/a', '/b'))..state = JobState.copying;
     s.jobs.add(job);
     expect([s.uses('a'), s.uses('b'), s.uses('jump'), s.uses('other')], [true, true, true, false]);
   });

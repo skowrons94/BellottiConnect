@@ -1,5 +1,5 @@
 /// The syncs this device keeps (a DAQ's run folder → a folder on a drive),
-/// the copies running now, and the repeats while the app is open. Pure Dart.
+/// and the copies running now. Pure Dart.
 library;
 
 import 'dart:async';
@@ -67,7 +67,6 @@ class SyncPair {
     required this.dstHost,
     required this.dstDir,
     required this.sources,
-    this.repeatMinutes = 0,
     this.verify = true,
   });
   final String id;
@@ -83,11 +82,8 @@ class SyncPair {
   String name, srcHost, dstHost, dstDir;
   List<SyncSource> sources;
 
-  /// 0: only by hand. Otherwise every so many minutes while the app is open
-  /// and both computers are connected (it never asks for a password).
-  int repeatMinutes;
 
-  /// The last finished copy (by hand or repeated): when, and what happened.
+  /// The last finished copy: when, and what happened.
   DateTime? lastAt;
   String lastResult = '';
 
@@ -100,7 +96,6 @@ class SyncPair {
     'dstHost': dstHost,
     'dstDir': dstDir,
     'sources': [for (final s in sources) s.toJson()],
-    'repeatMinutes': repeatMinutes,
     if (!verify) 'verify': false,
     if (differs.isNotEmpty) 'differs': differs,
     if (lastCheck.isNotEmpty) 'lastCheck': lastCheck,
@@ -119,7 +114,6 @@ class SyncPair {
       // An earlier version: one folder of runs.
       if (j['sources'] == null && j['srcDir'] != null) SyncSource(path: '${j['srcDir']}', kind: 'runs'),
     ],
-    repeatMinutes: (j['repeatMinutes'] as num?)?.toInt() ?? 0,
     verify: j['verify'] != false,
   )
     ..differs = [for (final d in (j['differs'] as List? ?? const [])) '$d']
@@ -145,9 +139,8 @@ class SourceUnits {
 enum JobState { comparing, copying, done, failed, cancelled }
 
 class SyncJob {
-  SyncJob(this.pair, {required this.auto, this.checkOnly = false});
+  SyncJob(this.pair, {this.checkOnly = false});
   final SyncPair pair;
-  final bool auto;
 
   /// Only compares checksums (Verify), copies nothing.
   final bool checkOnly;
@@ -233,7 +226,7 @@ class Syncs {
   /// The source's clock at the last compare (seconds), by pair.
   final _srcNow = <String, int>{};
 
-  /// Whether a host is connected now (a repeat never connects by itself).
+  /// Whether a host is connected now.
   final bool Function(String hostId) connected;
   final List<dynamic>? Function() load;
   final Future<void> Function(List<Map<String, dynamic>>) save;
@@ -252,8 +245,6 @@ class Syncs {
   final jobs = <SyncJob>[];
   final _changes = StreamController<void>.broadcast();
   Stream<void> get changes => _changes.stream;
-  Timer? _timer;
-  bool _repeating = false;
   DateTime _lastTick = DateTime.fromMillisecondsSinceEpoch(0);
 
   void start() {
@@ -269,11 +260,7 @@ class Syncs {
     _daqMachines
       ..clear()
       ..addAll([for (final m in loadMachines?.call() ?? const []) if (m is String) m]);
-    _timer?.cancel();
-    _timer = Timer.periodic(const Duration(minutes: 1), (_) => repeatDue());
   }
-
-  void dispose() => _timer?.cancel();
 
   void changed({bool force = true}) {
     final now = DateTime.now();
@@ -463,10 +450,10 @@ class Syncs {
 
   /// Copies the chosen units; each is compared again just before, so only
   /// what is missing now is sent. One job per pair at a time.
-  SyncJob send(SyncPair pair, List<(SyncSource, RunInfo)> chosen, {bool auto = false}) {
+  SyncJob send(SyncPair pair, List<(SyncSource, RunInfo)> chosen) {
     final running = runningFor(pair);
     if (running != null) return running;
-    final job = SyncJob(pair, auto: auto)
+    final job = SyncJob(pair)
       ..state = JobState.copying
       ..runs = chosen.length;
     jobs.insert(0, job);
@@ -584,7 +571,7 @@ class Syncs {
   SyncJob verifyCopies(SyncPair pair, List<(SyncSource, RunInfo)> chosen, {List<SourceUnits> found = const []}) {
     final running = runningFor(pair);
     if (running != null) return running;
-    final job = SyncJob(pair, auto: false, checkOnly: true)
+    final job = SyncJob(pair, checkOnly: true)
       ..state = JobState.copying
       ..runs = chosen.length;
     jobs.insert(0, job);
@@ -608,7 +595,7 @@ class Syncs {
         job.state = job.progress.cancelled ? JobState.cancelled : JobState.failed;
         job.error = e is StateError ? e.message : '$e';
       }
-      // The copy's time and result stay: the repeats count from the copy.
+      // The copy's time and result stay.
       final now = pairs.where((x) => x.id == pair.id).firstOrNull ?? pair;
       job.error = switch (job.state) {
         JobState.done => job.differs > 0
@@ -672,33 +659,4 @@ class Syncs {
         if ((u.state == RunSync.missing || u.state == RunSync.partial) && !heldBack(pair, found, u)) (g.source, u),
   ];
 
-  /// Repeated syncs whose time has come, when both computers are connected.
-  /// One pass at a time: a slow compare never piles up.
-  Future<void> repeatDue() async {
-    if (_repeating) return;
-    _repeating = true;
-    try {
-      for (final p in List.of(pairs)) {
-        if (p.repeatMinutes <= 0 || runningFor(p) != null) continue;
-        if (p.lastAt != null && DateTime.now().difference(p.lastAt!).inMinutes < p.repeatMinutes) continue;
-        if (!connected(p.srcHost) || !connected(p.dstHost)) continue;
-        try {
-          final todo = pending(p, await compare(p));
-          if (todo.isNotEmpty) {
-            send(p, todo, auto: true);
-          } else {
-            p.lastAt = DateTime.now();
-            p.lastResult = 'Nothing new';
-            await persist();
-          }
-        } catch (e) {
-          p.lastAt = DateTime.now();
-          p.lastResult = 'Failed: ${e is StateError ? e.message : e}';
-          await persist();
-        }
-      }
-    } finally {
-      _repeating = false;
-    }
-  }
 }

@@ -1,7 +1,7 @@
-/// Actions that start outside the window: the tray menu (desktop), the home
-/// screen widget (Android) and the app icon's shortcuts (Android, iOS).
+/// Actions that start outside the window: the tray menu (desktop) and the
+/// home screen widget (Android).
 /// Each is a string, `page:HOST:BUTTON`, `files:HOST`, `terminal:HOST` or
-/// `daq:HOST` (its WebDAQ status),
+/// `daq:HOST` (its WebDAQ page),
 /// so the platforms can store and pass it back.
 library;
 
@@ -11,7 +11,6 @@ import 'dart:io';
 
 import 'package:home_widget/home_widget.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:quick_actions/quick_actions.dart';
 
 import 'app.dart';
 import 'model.dart';
@@ -52,8 +51,8 @@ Future<void> runAction(String action) async {
     case 'terminal':
       await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => TerminalScreen(host: host)));
     case 'daq':
-      if (StatusView.shown.containsKey(host.id)) return; // already open: one reader per DAQ
-      await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => WebDaqScreen(host: host)));
+      final f = webdaqForward(host);
+      if (f != null) await useForward(context, host, f);
   }
 }
 
@@ -66,7 +65,7 @@ Future<BuildContext?> _context() async {
 }
 
 /// The page buttons, then Files of the computers with a data folder: what a
-/// widget or a shortcut offers, at most [max].
+/// widget offers, at most [max].
 List<({String title, String action})> favourites(int max) {
   final hosts = App.i.store.hosts;
   return [
@@ -77,20 +76,13 @@ List<({String title, String action})> favourites(int max) {
   ].take(max).toList();
 }
 
-/// Phones: the app icon's shortcuts and the Android home screen widget follow
-/// the host list; a tap on either runs its action.
+/// Android: the home screen widget follows the host list; a tap runs its action.
 Future<void> startMobileShortcuts() async {
-  if (!Platform.isAndroid && !Platform.isIOS) return;
-  const qa = QuickActions();
+  if (!Platform.isAndroid) return;
+  HomeWidget.widgetClicked.listen(_fromWidget);
   try {
-    await qa.initialize((type) => runAction(type));
+    _fromWidget(await HomeWidget.initiallyLaunchedFromHomeWidget());
   } catch (_) {}
-  if (Platform.isAndroid) {
-    HomeWidget.widgetClicked.listen(_fromWidget);
-    try {
-      _fromWidget(await HomeWidget.initiallyLaunchedFromHomeWidget());
-    } catch (_) {}
-  }
   var last = '';
   Future<void> publish() async {
     final items = jsonEncode([
@@ -110,14 +102,7 @@ Future<void> startMobileShortcuts() async {
     final state = lines.isEmpty || at == null ? '' : '${lines.take(3).map((l) => l.text).join('\n')}\nRead $when';
     // Only when something shown changed (sync progress changes often).
     if ('$items$state' == last) return;
-    final itemsChanged = !last.startsWith(items);
     last = '$items$state';
-    if (itemsChanged) {
-      try {
-        await qa.setShortcutItems([for (final f in favourites(4)) ShortcutItem(type: f.action, localizedTitle: f.title)]);
-      } catch (_) {}
-    }
-    if (!Platform.isAndroid) return;
     try {
       await HomeWidget.saveWidgetData<String>('items', items);
       await HomeWidget.saveWidgetData<String>('state', state);

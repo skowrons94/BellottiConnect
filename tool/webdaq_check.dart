@@ -21,16 +21,4 @@ Future<void> main(List<String> args) async {
   stdout.writeln('devices: ${s.devices.map((x) => '${x.label}=${x.state} ${x.readings}').join('; ')}');
   stdout.writeln('open: ${s.openEntries.map((e) => e.subject).join('; ')}');
   stdout.writeln('gaps: ${s.gaps}');
-  final page = await d.timeline(limit: 5);
-  for (final it in page.items) {
-    stdout.writeln(it.entry != null
-        ? 'entry ${it.at} ${it.entry!.type} "${it.entry!.subject}" by ${it.entry!.author}'
-        : 'run ${it.run!.number} ${it.run!.start ? 'start' : 'stop'} ${it.at}');
-  }
-  stdout.writeln('next: ${page.next}');
-  final first = page.items.where((i) => i.entry != null).firstOrNull?.entry;
-  if (first != null) {
-    final e = await d.entry(first.id);
-    stdout.writeln('entry text: ${e.text.replaceAll('\n', ' | ')}');
-  }
 }

@@ -119,7 +119,6 @@ class _PairCard extends StatelessWidget {
                 Text(
                   [
                     if (pair.lastAt != null) '${pair.lastResult} · ${_ago(pair.lastAt!)}' else 'Never run',
-                    if (pair.repeatMinutes > 0) 'every ${pair.repeatMinutes} min',
                     if (pair.lastCheck.isNotEmpty) 'checked: ${pair.lastCheck}',
                   ].join(' · '),
                   style: t.bodySmall?.copyWith(
@@ -195,7 +194,6 @@ class _SyncEditScreenState extends State<SyncEditScreen> {
     _dstDir.dispose();
     super.dispose();
   }
-  late int _repeat = widget.pair?.repeatMinutes ?? 0;
   late bool _verify = widget.pair?.verify ?? true;
   late final List<SyncSource> _sources = [for (final s in widget.pair?.sources ?? const <SyncSource>[]) SyncSource.fromJson(s.toJson())];
 
@@ -272,7 +270,6 @@ class _SyncEditScreenState extends State<SyncEditScreen> {
       dstHost: dst,
       dstDir: p.posix.normalize(dd),
       sources: _sources,
-      repeatMinutes: _repeat,
       verify: _verify,
     )
       ..differs = widget.pair?.differs ?? []
@@ -296,7 +293,6 @@ class _SyncEditScreenState extends State<SyncEditScreen> {
   Widget build(BuildContext context) {
     final hosts = App.i.store.hosts;
     final t = Theme.of(context).textTheme;
-    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
     final srcHost = _src == null ? null : App.i.store.byId[_src];
     return Scaffold(
       appBar: AppBar(
@@ -381,19 +377,6 @@ class _SyncEditScreenState extends State<SyncEditScreen> {
             ],
           ),
           const SizedBox(height: 24),
-          DropdownButtonFormField<int>(
-            initialValue: _repeat,
-            decoration: const InputDecoration(labelText: 'Repeat'),
-            items: const [
-              DropdownMenuItem(value: 0, child: Text('Only when I press Copy')),
-              DropdownMenuItem(value: 10, child: Text('Every 10 min while the app is open')),
-              DropdownMenuItem(value: 30, child: Text('Every 30 min while the app is open')),
-              DropdownMenuItem(value: 60, child: Text('Every hour while the app is open')),
-            ],
-            onChanged: (v) => setState(() => _repeat = v ?? 0),
-          ),
-          const SizedBox(height: 8),
-          Text('Repeats run while both computers are connected, and leave out the run being taken.', style: t.bodySmall?.copyWith(color: muted)),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Check checksums after copying'),

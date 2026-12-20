@@ -116,20 +116,6 @@ void main() {
     );
   });
 
-  test('logbook pages, runs among the entries, one entry with its thread', () async {
-    server = await fakeWebDaq();
-    final d = daq('wdq_good');
-    final p1 = await d.timeline();
-    expect(p1.next, 'cursor-2');
-    expect(p1.items.first.entry!.subject, 'Target changed');
-    expect(p1.items.first.entry!.attachments.single.image, isTrue);
-    expect(p1.items.last.run!.number, 1015);
-    expect(p1.items.last.run!.start, isFalse);
-    expect((await d.timeline(before: p1.next)).next, isNull);
-    final e = await d.entry('e1');
-    expect(e.thread.map((t) => t.id), ['e2']);
-  });
-
   test('readings with their unit, or their words', () {
     expect(readingText({'value': 998.2, 'unit': 'mbar'}), '998.2 mbar');
     expect(readingText({'value': 2.1e-6, 'unit': 'mbar'}), '2.10e-6 mbar');
@@ -146,17 +132,10 @@ void main() {
     expect(rate(3.25), '3.3 /s');
   });
 
-  test('a refused write was certainly not done; a lost answer may have been', () async {
-    server = await fakeWebDaq();
-    final refused = await daq('wdq_bad').write(type: 'note', subject: 's', text: 't').then<Object?>((_) => null, onError: (Object e) => e);
-    expect((refused as WebDaqError).maybeDone, isFalse);
-    // A server that reads the request and closes without an answer.
-    final mute = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(mute.close);
-    mute.listen((c) => c.listen((_) => c.destroy()));
-    final lost = await WebDaq(() => SSHSocket.connect('127.0.0.1', mute.port), 'wdq_good')
-        .write(type: 'note', subject: 's', text: 't')
-        .then<Object?>((_) => null, onError: (Object e) => e);
-    expect((lost as WebDaqError).maybeDone, isTrue);
+  test('the run line while idle, or when the run was not read', () {
+    final s = Status(DateTime.now(), {})..run = 1017;
+    expect(runLine(s), 'Idle · next run 1017');
+    s.gaps['run'] = 'timeout';
+    expect(runLine(s), 'Run state not read');
   });
 }

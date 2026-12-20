@@ -4,8 +4,6 @@
 library;
 
 import 'dart:async';
-import 'dart:convert';
-import 'dart:math';
 import 'dart:typed_data';
 
 import 'http_over_ssh.dart';
@@ -91,12 +89,6 @@ class WebDaq {
     return r.body;
   }
 
-  /// The version it runs (a page any visitor may read).
-  Future<String> version() async {
-    final c = await get('/api/server-control');
-    return c is Map ? '${c['version'] ?? ''}' : '';
-  }
-
   /// Where this WebDAQ keeps its runs (raw data, one folder per run) and its
   /// ROOT files ("" when they are in the run folders).
   Future<({String data, String root})> folders() async {
@@ -112,46 +104,6 @@ class WebDaq {
     }
     final base = dir.endsWith('/') ? dir.substring(0, dir.length - 1) : dir;
     return (data: '$base/data', root: root);
-  }
-
-  /// The entry types: (value, label), the first being the default.
-  Future<List<(String, String)>> types() async {
-    final j = await get('/logbook/types') as Map;
-    return [
-      for (final t in (j['types'] as List? ?? const [])) ('${(t as Map)['value']}', '${t['label'] ?? t['value']}'),
-    ];
-  }
-
-  /// Writes an entry; returns its id.
-  Future<String> write({required String type, required String subject, required String text, int? run, List<String> tags = const []}) async {
-    final body = utf8.encode(jsonEncode({
-      'type': type,
-      'subject': subject,
-      'text': text,
-      'run_number': ?run,
-      if (tags.isNotEmpty) 'tags': tags,
-    }));
-    final j = await _call('POST', '/logbook/entries', body: body, type: 'application/json') as Map;
-    return '${j['id']}';
-  }
-
-  /// Attaches one file to entry [id].
-  Future<void> attach(String id, String name, List<int> bytes) async {
-    final boundary = 'bc${Random.secure().nextInt(1 << 32).toRadixString(16)}${DateTime.now().microsecondsSinceEpoch}';
-    final safe = name.replaceAll(RegExp(r'["\\\r\n]'), '_');
-    final body = BytesBuilder(copy: false)
-      ..add(utf8.encode('--$boundary\r\nContent-Disposition: form-data; name="file"; filename="$safe"; '
-          "filename*=UTF-8''${Uri.encodeComponent(name)}\r\n"
-          'Content-Type: application/octet-stream\r\n\r\n'))
-      ..add(bytes)
-      ..add(utf8.encode('\r\n--$boundary--\r\n'));
-    await _call(
-      'POST',
-      '/logbook/entries/${Uri.encodeComponent(id)}/attachments',
-      body: body.takeBytes(),
-      type: 'multipart/form-data; boundary=$boundary',
-      timeout: const Duration(minutes: 3),
-    );
   }
 
   /// Everything the status page shows. The token is checked first (/me);
@@ -240,29 +192,6 @@ class WebDaq {
     ]);
     return s;
   }
-
-  /// One page of the logbook, newest first; [before] is the last page's next.
-  Future<LogPage> timeline({String? before, String query = '', int limit = 40}) async {
-    final q = <String, String>{'limit': '$limit', 'before': ?before, if (query.trim().isNotEmpty) 'q': query.trim()};
-    final j = Map<String, dynamic>.from(await get('/logbook/timeline?${Uri(queryParameters: q).query}') as Map);
-    final items = <LogItem>[];
-    for (final raw in (j['items'] as List? ?? const [])) {
-      final m = Map<String, dynamic>.from(raw as Map);
-      final at = DateTime.tryParse('${m['at']}')?.toLocal();
-      if (m['kind'] == 'entry' && m['entry'] is Map) {
-        items.add(LogItem(at, entry: Entry.fromJson(Map<String, dynamic>.from(m['entry'] as Map))));
-      } else if (m['run'] is Map) {
-        items.add(LogItem(at, run: RunMark.fromJson('${m['kind']}', Map<String, dynamic>.from(m['run'] as Map))));
-      }
-    }
-    return LogPage(items, j['next'] as String?);
-  }
-
-  Future<Entry> entry(String id) async =>
-      Entry.fromJson(Map<String, dynamic>.from(await get('/logbook/entries/${Uri.encodeComponent(id)}') as Map));
-
-  Future<Uint8List> attachment(String id, String name) =>
-      raw('/logbook/entries/${Uri.encodeComponent(id)}/attachments/${Uri.encodeComponent(name)}');
 }
 
 class Status {
@@ -388,35 +317,6 @@ class Entry {
 
   /// The other entries of its thread (on a full entry only).
   final List<Entry> thread;
-}
-
-class RunMark {
-  RunMark(this.start, this.number, this.name, this.by, this.duration, this.flag);
-  factory RunMark.fromJson(String kind, Map<String, dynamic> j) => RunMark(
-    kind == 'run_start',
-    (j['run_number'] as num?)?.toInt(),
-    '${j['name'] ?? ''}',
-    '${(kind == 'run_start' ? j['username'] : j['stopped_by']) ?? ''}',
-    (j['duration_s'] as num?)?.toDouble(),
-    '${j['flag'] ?? ''}',
-  );
-  final bool start;
-  final int? number;
-  final String name, by, flag;
-  final double? duration;
-}
-
-class LogItem {
-  LogItem(this.at, {this.entry, this.run});
-  final DateTime? at;
-  final Entry? entry;
-  final RunMark? run;
-}
-
-class LogPage {
-  LogPage(this.items, this.next);
-  final List<LogItem> items;
-  final String? next;
 }
 
 /// A reading as shown: its words when it has them ("above the range"),

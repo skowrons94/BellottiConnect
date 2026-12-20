@@ -15,7 +15,6 @@ import 'package:bellotti_connect/store.dart';
 import 'package:bellotti_connect/syncs.dart';
 import 'package:bellotti_connect/ui/sync_screen.dart';
 import 'package:bellotti_connect/ui/webdaq_screen.dart';
-import 'package:bellotti_connect/ui/write_entry.dart';
 import 'package:bellotti_connect/webdaq.dart';
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/rendering.dart';
@@ -118,37 +117,9 @@ void main() {
     // Home before anything was read.
     await capture(t, 'home');
 
-    // The status of the simulated DAQ (a run going).
-    nav.push(MaterialPageRoute<void>(builder: (_) => WebDaqScreen(host: sim)));
+    // Read the simulated DAQ (as the minute watch does).
+    await t.runAsync(() => withWebDaq(null, sim, (d) => d.status(), quiet: true));
     await settle(t, done: () => App.i.daq.containsKey(sim.id));
-    await settle(t, max: const Duration(seconds: 2));
-    await capture(t, 'status');
-    await t.drag(find.byType(ListView).last, const Offset(0, -900));
-    await t.pump();
-    await capture(t, 'status-more');
-
-    // Its logbook, and the entry with the spectrum.
-    await t.tap(find.text('Logbook'));
-    await settle(t, done: () => find.text('Target 3 in, beam on target').evaluate().isNotEmpty);
-    await settle(t, max: const Duration(seconds: 1));
-    await capture(t, 'logbook');
-    await t.tap(find.text('Target 3 in, beam on target').first);
-    await settle(t, done: () => find.byType(Image).evaluate().isNotEmpty, max: const Duration(seconds: 20));
-    await settle(t, max: const Duration(seconds: 2));
-    await capture(t, 'entry');
-    nav.pop();
-    await t.pump();
-
-    // Writing an entry.
-    nav.push(MaterialPageRoute<void>(builder: (_) => WriteEntryScreen(host: sim)));
-    await settle(t, max: const Duration(seconds: 3));
-    await t.enterText(find.widgetWithText(TextField, 'Subject'), 'Gauge 2 back to normal');
-    await t.enterText(find.widgetWithText(TextField, 'Text'), 'After reseating the cable it reads 2.1e-6 mbar, stable for an hour.');
-    await settle(t, max: const Duration(seconds: 1));
-    await capture(t, 'write');
-    nav.pop();
-    nav.pop();
-    await t.pump();
 
     // Home, with the DAQ line.
     await settle(t, max: const Duration(seconds: 1));
@@ -235,9 +206,9 @@ void main() {
 
     // Dark, and a wide desktop window.
     await t.runAsync(() => App.i.setThemeMode(ThemeMode.dark));
-    nav.push(MaterialPageRoute<void>(builder: (_) => WebDaqScreen(host: sim)));
+    nav.push(MaterialPageRoute<void>(builder: (_) => const OverviewScreen()));
     await settle(t, max: const Duration(seconds: 4));
-    await capture(t, 'status-dark');
+    await capture(t, 'overview-dark');
     nav.pop();
     await t.runAsync(() => App.i.setThemeMode(ThemeMode.light));
     t.view.physicalSize = const Size(1400, 900);
@@ -246,7 +217,6 @@ void main() {
     await settle(t, max: const Duration(seconds: 1));
     await capture(t, 'desktop-home');
 
-    App.i.syncs.dispose();
     App.i.connections.disconnectAll();
     await settle(t, max: const Duration(seconds: 1));
   }, timeout: const Timeout(Duration(minutes: 10)));

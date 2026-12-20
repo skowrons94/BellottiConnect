@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app.dart';
@@ -59,26 +58,11 @@ Future<({String user, String password})?> _login(BuildContext context, {bool ret
   return (user: user.text.trim(), password: pw.text);
 }
 
-/// Starts the LNGS VPN; true when it was started here (not on a phone).
-/// [share]: on a phone, hand the profile to OpenVPN again (the menu's).
-Future<bool> startLngsVpn(BuildContext context, {bool share = false}) async {
+/// Starts the LNGS VPN on a computer (not on a phone).
+Future<bool> startLngsVpn(BuildContext context) async {
   final vpn = await lngsVpn();
-  if (isMobile) {
-    // The profile goes to an OpenVPN app once; the person connects there.
-    final store = App.i.store;
-    if (!share && store.prefs['vpnShared'] == true) {
-      toast('Connect "LNGS" in the OpenVPN app, then try again.');
-      return false;
-    }
-    final file = await vpn.profileFile();
-    final r = await SharePlus.instance.share(ShareParams(files: [XFile(file)], text: 'Open with OpenVPN and log in with your LNGS account.'));
-    if (r.status == ShareResultStatus.success) {
-      await store.setPref('vpnShared', true);
-    } else if (r.status == ShareResultStatus.unavailable) {
-      toast('It needs an OpenVPN app (OpenVPN Connect).');
-    }
-    return false;
-  }
+  // Phones connect in their OpenVPN app (LNGS gives the profile).
+  if (isMobile) return false;
   ({String user, String password})? login;
   if (Platform.isLinux) {
     if (!context.mounted) return false;
@@ -126,10 +110,10 @@ Future<bool> ensureLngsVpn(BuildContext context, Host first) async {
     context: context,
     builder: (c) => AlertDialog(
       title: const Text('LNGS not reachable'),
-      content: Text('${first.name} needs the LNGS VPN.'),
+      content: Text(isMobile ? '${first.name} needs the LNGS VPN: connect it in OpenVPN.' : '${first.name} needs the LNGS VPN.'),
       actions: [
         TextButton(onPressed: () => Navigator.pop(c, 'try'), child: const Text('Try anyway')),
-        FilledButton(onPressed: () => Navigator.pop(c, 'vpn'), child: const Text('Start the VPN')),
+        if (!isMobile) FilledButton(onPressed: () => Navigator.pop(c, 'vpn'), child: const Text('Start the VPN')),
       ],
     ),
   );

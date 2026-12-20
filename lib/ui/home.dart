@@ -12,7 +12,6 @@ import '../app.dart';
 import '../model.dart';
 import '../ssh.dart';
 import '../store.dart';
-import '../updates.dart';
 import '../webdaq.dart';
 import 'files.dart';
 import 'host_edit.dart';
@@ -49,7 +48,7 @@ class HomeScreen extends StatelessWidget {
           PopupMenuButton<String>(
             onSelected: (v) => _menu(context, v),
             itemBuilder: (_) => [
-              PopupMenuItem(value: 'vpn-on', child: Text(isMobile ? 'LNGS VPN profile to OpenVPN' : 'Start the LNGS VPN')),
+              if (!isMobile) const PopupMenuItem(value: 'vpn-on', child: Text('Start the LNGS VPN')),
               if (!isMobile) const PopupMenuItem(value: 'vpn-off', child: Text('Stop the LNGS VPN')),
               const PopupMenuItem(value: 'disconnect', child: Text('Disconnect all')),
               const PopupMenuItem(value: 'forget', child: Text('Forget saved passwords (not tokens)')),
@@ -77,7 +76,6 @@ class HomeScreen extends StatelessWidget {
           final tunnels = app.tunnels.all;
           return Column(
             children: [
-              const _AppUpdate(),
               ValueListenableBuilder<String?>(
                 valueListenable: app.busy,
                 builder: (_, busy, _) => busy == null
@@ -153,7 +151,7 @@ class HomeScreen extends StatelessWidget {
       case final t when t.startsWith('theme:'):
         await app.setThemeMode(ThemeMode.values.byName(t.substring(6)));
       case 'vpn-on':
-        if (context.mounted) await startLngsVpn(context, share: true);
+        if (context.mounted) await startLngsVpn(context);
       case 'vpn-off':
         if (!await stopCopiesFirst(context, action: 'Stop the VPN')) return;
         await stopLngsVpn();
@@ -274,7 +272,7 @@ class _DaqCard extends StatelessWidget {
           subtitle: Text(
             '${shortLine(s)}${old ? ' · read ${s.at.hour.toString().padLeft(2, '0')}:${s.at.minute.toString().padLeft(2, '0')}' : ''}',
           ),
-          onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => WebDaqScreen(host: h))),
+          onTap: () => useForward(context, h, webdaqForward(h)!),
         ),
       );
     }
@@ -400,8 +398,6 @@ class HostCard extends StatelessWidget {
                   onSelected: (v) => _menu(context, v),
                   itemBuilder: (_) => [
                     if (h.shell) ...[
-                      if (!connected) const PopupMenuItem(value: 'connect', child: Text('Connect')),
-                      if (connected) const PopupMenuItem(value: 'disconnect', child: Text('Disconnect')),
                       PopupMenuItem(value: 'edit', child: Text(h.builtIn ? 'Login' : 'Edit')),
                       const PopupMenuItem(value: 'command', child: Text('Copy ssh command')),
                       if (!app.store.knownHosts.isBuiltIn(h.id))
@@ -434,13 +430,6 @@ class HostCard extends StatelessWidget {
                         Navigator.push(context, MaterialPageRoute<void>(builder: (_) => TerminalScreen(host: h))),
                   ),
                 ],
-                if (webdaqForward(h) != null)
-                  FilledButton.tonalIcon(
-                    icon: const Icon(Icons.monitor_heart_outlined, size: 18),
-                    label: const Text('Status'),
-                    onPressed: () =>
-                        Navigator.push(context, MaterialPageRoute<void>(builder: (_) => WebDaqScreen(host: h))),
-                  ),
                 for (final f in h.folders)
                   OutlinedButton.icon(
                     icon: const Icon(Icons.folder_shared_outlined, size: 18),
@@ -596,42 +585,4 @@ class _HostIcon extends StatelessWidget {
       ],
     ),
   );
-}
-
-/// A newer version of this app, once a day: its file for this system
-/// (the browser downloads it; installing is the person's).
-class _AppUpdate extends StatefulWidget {
-  const _AppUpdate();
-  @override
-  State<_AppUpdate> createState() => _AppUpdateState();
-}
-
-class _AppUpdateState extends State<_AppUpdate> {
-  static Release? _newer;
-  static bool _asked = false, _dismissed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    if (!_asked) {
-      _asked = true;
-      App.i.releases.latest(appReleases).then((r) {
-        if (r != null && isNewer(r.version, appVersion) && mounted) setState(() => _newer = r);
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final r = _newer;
-    if (r == null || _dismissed) return const SizedBox.shrink();
-    final file = r.assets[assetFor(Platform.operatingSystem)];
-    return MaterialBanner(
-      content: Text('Bellotti Connect ${r.version} is out.'),
-      actions: [
-        TextButton(onPressed: () => setState(() => _dismissed = true), child: const Text('Later')),
-        TextButton(onPressed: () => openUrl(file ?? r.page), child: Text(file == null ? 'Open' : 'Download')),
-      ],
-    );
-  }
 }
