@@ -210,8 +210,8 @@ RunCheck checkRuns(Experiment daq, Experiment? copy, {List<int> dbRuns = const [
   );
 }
 
-/// Compact run lists: 1-5, 8, 10-12.
-String runRanges(List<int> runs) {
+/// Compact run lists: 1-5, 8, 10-12; with [max], the first [max] ranges and "…".
+String runRanges(List<int> runs, {int? max}) {
   if (runs.isEmpty) return '';
   final s = [...runs]..sort();
   final out = <String>[];
@@ -225,6 +225,7 @@ String runRanges(List<int> runs) {
     }
   }
   out.add(a == b ? '$a' : '$a-$b');
+  if (max != null && out.length > max) return '${out.take(max).join(', ')}, …';
   return out.join(', ');
 }
 

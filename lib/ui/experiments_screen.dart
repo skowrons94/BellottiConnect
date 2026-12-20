@@ -17,6 +17,8 @@ class ExperimentsScreen extends StatefulWidget {
   State<ExperimentsScreen> createState() => _ExperimentsScreenState();
 }
 
+String _runs(List<int> r) => r.length == 1 ? 'run ${r.single}' : '${r.length} runs (${runRanges(r, max: 3)})';
+
 class _ExperimentsScreenState extends State<ExperimentsScreen> {
   bool _showHidden = false;
 
@@ -175,14 +177,14 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     final lines = <(String, Color)>[];
     if (copy != null) {
       lines.add((
-        check.missing.isEmpty ? 'All ${e.runs.length} runs there' : 'Not there: runs ${runRanges(check.missing)}',
+        check.missing.isEmpty ? 'All ${e.runs.length} runs there' : 'Not there: ${_runs(check.missing)}',
         check.missing.isEmpty ? good(context) : warn(context),
       ));
-      if (check.onlyCopy.isNotEmpty) lines.add(('Only on the copy: runs ${runRanges(check.onlyCopy)}', muted));
+      if (check.onlyCopy.isNotEmpty) lines.add(('Only on the copy: ${_runs(check.onlyCopy)}', muted));
     }
     if (db != null) {
       lines.add((
-        check.noFolder.isEmpty ? 'Every run in the database has its folder' : 'In the database, no folder: runs ${runRanges(check.noFolder)}',
+        check.noFolder.isEmpty ? 'Every run in the database has its folder' : 'In the database, no folder here: ${_runs(check.noFolder)}',
         check.noFolder.isEmpty ? good(context) : bad(context),
       ));
     }
@@ -201,7 +203,7 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
                     children: [
                       Text(e.shown, style: t.titleMedium),
                       Text(
-                        '${e.path} · ${e.runs.isEmpty ? 'no runs' : '${e.runs.length} runs (${runRanges(e.runs)})'}',
+                        '${e.path} · ${e.runs.isEmpty ? 'no runs' : _runs(e.runs)}',
                         style: t.bodySmall?.copyWith(color: muted),
                       ),
                     ],

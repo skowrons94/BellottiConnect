@@ -65,6 +65,7 @@ void main() {
     expect(c.onlyCopy, [4]);
     expect(c.noFolder, [6]);
     expect(runRanges([1, 2, 3, 5, 8, 9]), '1-3, 5, 8-9');
+    expect(runRanges([1, 2, 3, 5, 8, 9], max: 2), '1-3, 5, …');
   });
 
   test('stored and read back', () {
