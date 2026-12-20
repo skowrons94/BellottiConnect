@@ -13,6 +13,7 @@ import '../model.dart';
 import '../notify.dart';
 import '../ssh.dart';
 import '../store.dart';
+import '../vpn.dart';
 import '../webdaq.dart';
 import 'files.dart';
 import 'host_edit.dart';
@@ -409,6 +410,7 @@ class HostCard extends StatelessWidget {
                   itemBuilder: (_) => [
                     if (h.shell) ...[
                       PopupMenuItem(value: 'edit', child: Text(h.builtIn ? 'Login' : 'Edit')),
+                      const PopupMenuItem(value: 'test', child: Text('Test connection')),
                       const PopupMenuItem(value: 'command', child: Text('Copy ssh command')),
                       const PopupMenuItem(value: 'hostkey', child: Text('Forget host key')),
                     ],
@@ -478,6 +480,8 @@ class HostCard extends StatelessWidget {
         if (await stopCopiesFirst(context, hostId: h.id, action: 'Disconnect')) app.connections.disconnect(h.id);
       case 'edit':
         await editHost(context, h);
+      case 'test':
+        await _testConnection(context, h);
       case 'command':
         final List<Host> chain;
         try {
@@ -593,6 +597,73 @@ class _HostIcon extends StatelessWidget {
             ),
           ),
       ],
+    ),
+  );
+}
+
+/// Each step on the way to [h], one after the other: the LNGS network, then
+/// every computer of the route. Shows where it stops, and why.
+Future<void> _testConnection(BuildContext context, Host h) async {
+  final app = App.i;
+  final List<Host> chain;
+  try {
+    chain = route(h, app.store.byId);
+  } catch (e) {
+    toast('$e', error: true);
+    return;
+  }
+  final steps = ValueNotifier<List<(String, bool?, String)>>([]);
+  void set(int i, (String, bool?, String) v) {
+    final l = [...steps.value];
+    i < l.length ? l[i] = v : l.add(v);
+    steps.value = l;
+  }
+
+  Future<void> run() async {
+    var i = 0;
+    final first = chain.first;
+    if (needsLngsVpn(first.hostname)) {
+      set(i, ('LNGS network', null, ''));
+      final up = await reachable(first.hostname, port: first.port);
+      set(i++, ('LNGS network', up, up ? '' : 'No answer: is the VPN on?'));
+      if (!up) return;
+    }
+    for (final hop in chain) {
+      set(i, (hop.name, null, ''));
+      try {
+        await app.connections.client(hop);
+        set(i++, (hop.name, true, '${hop.username}@${hop.hostname}'));
+      } catch (e) {
+        set(i++, (hop.name, false, e is ConnectError ? e.message : '$e'));
+        return;
+      }
+    }
+  }
+
+  run();
+  await showDialog<void>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(h.name),
+      content: ValueListenableBuilder(
+        valueListenable: steps,
+        builder: (c, l, _) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final (name, ok, note) in l)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: ok == null
+                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                    : Icon(ok ? Icons.check_circle : Icons.cancel, color: ok ? const Color(0xFF2EB872) : Colors.red.shade400),
+                title: Text(name),
+                subtitle: note.isEmpty ? null : Text(note),
+              ),
+          ],
+        ),
+      ),
+      actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Close'))],
     ),
   );
 }

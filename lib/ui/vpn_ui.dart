@@ -80,7 +80,7 @@ Future<bool> startLngsVpn(BuildContext context) async {
       r = await vpn.connect(user: login.user, password: login.password);
     }
     if (r.message == 'install') {
-      toast('Install OpenVPN first (${Platform.isMacOS ? 'Tunnelblick' : 'OpenVPN GUI'}).');
+      toast('Install ${Platform.isMacOS ? 'Tunnelblick' : 'OpenVPN'} first (it needs an administrator once).');
       await launchUrl(Uri.parse(installUrl(Platform.operatingSystem)), mode: LaunchMode.externalApplication);
       return false;
     }

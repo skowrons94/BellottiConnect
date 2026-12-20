@@ -1,149 +1,112 @@
 # Bellotti Connect
 
-Connect to the computers of the Bellotti (IBF) network with a click: open a
-terminal, browse and copy files, open WebDAQ, Grafana and other pages
-through SSH tunnels, see every DAQ's state and logbook, and copy run folders
-to the LUNA drives. No `ssh` commands, no config files. Runs on Windows,
-macOS, Linux, Android and iOS.
+The computers of the Bellotti (IBF) and LUNA 400kV labs with a click: a
+terminal, the files, WebDAQ and other pages through SSH tunnels, the state of
+every DAQ, alarm notifications, and copies of runs to the LUNA drives. No
+`ssh` commands, no config files. Windows, macOS, Linux and Android.
 
 ## Install
 
-Download the file for your system from the
-[latest release](../../releases/latest):
+From the [latest release](../../releases/latest):
 
 | System  | File | Notes |
 |---------|------|-------|
 | Windows | `BellottiConnect-windows-x64.zip` | Unzip, run `bellotti_connect.exe`. |
-| macOS   | `BellottiConnect-macos.zip` | Unzip, move to Applications. First start: right-click → Open (the app is not notarised). |
-| Linux   | `BellottiConnect-linux-x64.tar.gz` | Unpack, run `BellottiConnect/bellotti_connect`. Needs GTK 3 and libsecret (present on most desktops). |
+| macOS   | `BellottiConnect-macos.zip` | Unzip, move to Applications. First start: right-click → Open (not notarised). |
+| Linux   | `BellottiConnect-linux-x64.tar.gz` | Unpack, run `BellottiConnect/bellotti_connect`. Needs GTK 3 and libsecret. |
 | Android | `BellottiConnect-android.apk` | Open it on the phone and allow installing from this source. |
-| iOS     | `BellottiConnect-ios-unsigned.ipa` | Needs signing with an Apple Developer account before it installs. |
+
+iPhone: not supported (it needs a paid Apple developer account to install).
+
+A new version installs over the old one and keeps your logins.
 
 ## Use
 
-1. Connect to the INFN VPN (or be on the IBF network).
-2. The Bellotti computers are already listed. Press **Files**, **Terminal**,
-   or a page button such as **WebDAQ**.
-3. The first time, the app asks for your user name and password for each
-   computer on the way. Tick *Remember on this device* to save the password
-   in the system keychain.
+1. **LNGS network.** The computers need the LNGS VPN (or the lab network).
+   When one does not answer, the app offers to start the VPN:
+   - Linux: through NetworkManager (needs `NetworkManager-openvpn`); your
+     LNGS user name and password are asked once.
+   - Windows: through OpenVPN GUI; macOS: through Tunnelblick. Each needs an
+     administrator once, to install.
+   - Android: connect in the OpenVPN app with the profile LNGS gives you.
+2. The lab computers are listed. Press **Files**, **Terminal** or a page
+   button such as **WebDAQ**. The computer icon connects; a second press
+   disconnects.
+3. The first time, the app asks for your user name and password on each
+   computer on the way. *Remember on this device* keeps the password in the
+   system keychain. ⋮ → **Login** changes them; ⋮ → **Test connection** shows
+   where a connection stops (VPN, a computer on the way, the login).
 
-**Files** opens the computer's data folder. Tap a folder to enter it; the
-download button copies a file or a whole folder. Downloading a folder again
-only copies what is new (files already here with the same size are skipped),
-so it also keeps a copy of the run data up to date. **Upload** copies files
-to the folder shown. There is no delete or rename: the data on these
-computers are not changed from here.
+**Files** opens where you were last on that computer. The star saves the
+folder as a button on the computer's card. Tap a file to download it, a
+folder to enter it; long press (or right click) chooses several, to download
+them or **sync** them to another computer. Nothing can be deleted or renamed
+from here, and uploads never replace a file.
 
-On phones, downloads go to the app's own folder (iOS: *Files → On My
-iPhone → Bellotti Connect*); the share button sends them anywhere else.
+**Page buttons** open a tunnel and the page in your browser; a second press
+stops it. The list at the top shows the tunnels running.
 
-**Page buttons** (WebDAQ, Grafana, …) open an SSH tunnel and the page in your
-browser. A running tunnel shows its local port; tap again to reopen the page,
-or stop it from the list at the top. On phones, tunnels stop when the app is
-closed.
+**Overview** (top bar) shows every WebDAQ: the run, rates, beam current,
+alarms. It needs your WebDAQ API token once (WebDAQ → Settings → My account →
+API tokens; a read-only one is enough). The state read last also shows at the
+top of the list, in the tray menu and on the Android widget.
 
-**Status** (on a computer with WebDAQ) shows the run, the rates, the beam
-current and charge, alarms, slow control and the open problems, read again
-every 20 s. **Logbook** lists the entries and runs, with search, pictures and
-threads; **Write** adds an entry, with photos or files. The first time, paste
-your WebDAQ API token (WebDAQ → Settings → My account → API tokens): a
-read-only one shows everything, writing entries needs one that may write.
-The token stays in the system keychain. **Overview** (top bar) shows every
-WebDAQ at once; the state read last also appears at the top of the list, in
-the tray menu and on the Android widget.
+**Alarm notifications** (⋮): the DAQs this device is connected to are read
+every minute, and each new alarm or board error is a notification. A watched
+DAQ that disconnects is notified too. For a shift phone or laptop; DAQs with
+internet can also send alarms themselves (WebDAQ → Notifications: Telegram,
+e-mail, ntfy).
 
-**Sync runs** (top bar) copies a DAQ's data to a drive, for example from
-*12C+12C DAQ* to *LUNA login* (luna03, luna04). A sync copies:
-- the runs folder (one folder per run),
-- other folders, entry by entry (for example the ROOT files),
-- single files (for example a database).
+**Sync runs** (top bar) copies a DAQ's data to a drive (luna03, luna04):
+- runs (one folder per run), other folders (e.g. ROOT files) or single files
+  (a database), each into its own folder at the destination;
+- per folder: all files, raw only, or ROOT only.
 
-**From WebDAQ** fills in the runs and ROOT folders from the DAQ's own
-WebDAQ settings. Each goes into its own folder at the destination (`data/`,
-`root/`).
+The list shows each run as new, copied, or with files missing; choose and
+press **Copy**. The rules:
+- only what is missing is sent, so a sync can be repeated at any time;
+- the DAQ's files are only read; a DAQ is never a destination;
+- nothing at the destination is deleted or replaced (a file that differs is
+  shown and kept);
+- the run being taken, and anything changed in the last 10 minutes, waits;
+- after a copy, each file's checksum is compared on both computers (only the
+  sums travel). ⋮ → **Verify copies** checks again later.
 
-The list shows every run or file as new, copied, or with files missing.
-Choose one, several or all new ones and press **Copy**. It works this way:
-- Only what is missing is sent, so a sync can be repeated at any time.
-- The DAQ's files are only read.
-- At the destination nothing is deleted or replaced. A file that is there
-  and differs is shown as such and left alone.
-- A copy is renamed into place only once complete, and only if the source
-  did not change meanwhile.
-- The run being taken cannot be chosen. When the DAQ's state is not known,
-  the newest run is not chosen by itself.
+The data pass through the device running the app: for large runs use a
+computer at the lab. Closing the window while connected only hides it (the
+tray icon brings it back); on Android the app keeps going in the background
+with a notification.
 
-A DAQ is never a destination. A sync can also repeat every 10, 30 or 60
-minutes while the app is open and both computers are connected.
+**Remote desktop** buttons (Remote Desktop, NoMachine, VNC) open a tunnel and
+the desktop program; if none takes the link, `127.0.0.1:port` is copied.
 
-The data pass through the device running the app, so for large runs use a
-computer at the lab or on the INFN network. Where a copy keeps going:
-- **Computer**: closing the window only hides it while connected, and the
-  copy goes on (the tray icon brings it back). Quit asks first.
-- **Android**: the app keeps running in the background while a copy runs,
-  with a *Copying runs* notification.
-- **iPhone**: iOS stops a copy soon after the app leaves the screen. Keep
-  it open until the copy ends (the screen stays on meanwhile).
+**Add a computer**: its address, your user name and the computer it is
+reached through; buttons for its pages under *Buttons*. It stays on this
+device.
 
-A copy cut short leaves nothing under a real name, and its temporary file
-is removed the next time the drive is reached.
+## When the lab computers change
 
-Uploads from **Files** never replace a file that is there, and a DAQ's
-folders offer no upload or new folder.
-
-**Remote desktop**: *Remote Desktop*, *NoMachine* and *VNC* buttons open a
-tunnel and the desktop program (Windows App or mstsc for RDP, the NoMachine
-client, a VNC viewer). If no program takes the link, the address
-(`127.0.0.1:port`) is copied for it. The 12C+12C Windows PC has no SSH: its
-card has only these buttons, through *Bellotti data*.
-
-**Add a computer** with **Add computer**: its address, your user name, and
-the computer it is reached through (e.g. *Bellotti data*). Add buttons for
-its web pages under *Buttons*: the remote port, and the address to open
-(`{port}` is the local port). Edit or delete it from its ⋮ menu. It stays on
-this device only.
-
-**On a computer**, the app has an icon in the menu bar (macOS) or the
-taskbar tray (Windows, Linux). Its menu opens every computer's pages, files
-and terminal, and lists the running tunnels. Closing the window while
-something is connected only hides it, so tunnels keep running; *Quit* in that
-menu ends everything. (GNOME shows tray icons only with the AppIndicator
-extension, which Ubuntu has.)
-
-**On a phone**, long-press the app icon for the first four pages (e.g.
-*WebDAQ · SHADES DAQ*). On Android there is also a home screen widget with up
-to six (⋮ → *Add a widget to the home screen*). A tap opens the app and the
-page.
-
-**Light or dark**: as the system, or chosen in ⋮.
-
-## When the Bellotti computers change
-
-The Bellotti computers are built into the app (`lib/defaults.dart`, their
-host keys in `assets/known_hosts`). To add or change one, edit those two
-files and publish a new release; everyone installs it, and on its first start
-the app updates the built-in computers. Passwords, user names typed for them
-and the computers someone added themselves stay.
+They are built in (`lib/defaults.dart`, host keys in `assets/known_hosts`):
+edit those and publish a release. A reinstalled computer has a new host key;
+until a release has it, ⋮ → **Forget host key** sets the old one aside (check
+the new fingerprint with its admin).
 
 ## Security
 
-- Passwords and keys stay on the device, in the system keychain (Keychain,
-  Credential Manager, libsecret, Android Keystore).
-- The host keys of the Bellotti computers are built in. Any other
-  computer's key is shown on the first connection and checked on every later
-  one. A changed key stops the connection.
-- Tunnels listen on this device only (127.0.0.1), as `ssh -L` does.
-- WebDAQ is read inside the SSH connection: no port is opened, and the API
-  token never leaves it. The app writes only logbook entries there.
+- Passwords and keys stay on the device, in the system keychain.
+- Host keys of the lab computers are built in; others are shown once and
+  checked on every connection. A changed key stops the connection.
+- Tunnels listen on this device only (127.0.0.1).
+- WebDAQ is read inside the SSH connection; the app only reads there.
+- Lost device: revoke its WebDAQ tokens and change your passwords.
 
 ## Build
 
-Flutter 3.50 (`flutter pub get`, `flutter run`). Linux builds and tests
-need clang, GTK 3, X11 and Xi development files (the tray plug-in builds
-native code). Each push to `main` builds
-all five platforms in GitHub Actions; a tag `v*` publishes them as a release.
-`tool/live_check.dart` tests the SSH layer against the real hosts,
-`tool/webdaq_check.dart` reads a WebDAQ, `tool/sync_check.dart` syncs runs
-between two hosts, and `tool/screenshots_test.dart` renders the screens with
-real data.
+Flutter 3.50 (`flutter pub get`, `flutter run`); Linux builds and tests need
+clang, GTK 3, X11 and Xi. Each push to `main` builds the platforms in GitHub
+Actions; a tag `v*` publishes a release. Android releases are signed with
+the key in the repository secrets `BC_KEYSTORE_B64`, `BC_KEYSTORE_PASSWORD`,
+`BC_KEY_ALIAS`, `BC_KEY_PASSWORD` (without them, a debug key that changes).
+`tool/live_check.dart`, `tool/webdaq_check.dart` and `tool/sync_check.dart`
+check against the real computers; `tool/screenshots_test.dart` renders the
+screens.

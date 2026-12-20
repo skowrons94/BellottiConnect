@@ -95,7 +95,7 @@ Future<String?> _askToken(BuildContext context, Host host, {required bool refuse
               padding: const EdgeInsets.only(bottom: 8),
               child: Text('Refused. Paste a new one.', style: TextStyle(color: Theme.of(c).colorScheme.error)),
             ),
-          const Text('In WebDAQ: Settings, My account, API tokens. Read-only tokens cannot write entries.'),
+          const Text('In WebDAQ: Settings, My account, API tokens. A read-only token is enough.'),
           const SizedBox(height: 10),
           TextField(
             controller: ctrl,
