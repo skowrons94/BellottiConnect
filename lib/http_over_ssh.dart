@@ -26,8 +26,11 @@ class HttpReply {
 }
 
 class HttpError implements Exception {
-  HttpError(this.message);
+  HttpError(this.message, {this.sent = true});
   final String message;
+
+  /// Whether the request may have reached the server (false: certainly not).
+  final bool sent;
   @override
   String toString() => message;
 }
@@ -56,12 +59,12 @@ Future<HttpReply> httpRequest(
   Duration timeout = const Duration(seconds: 20),
   int limit = maxReply,
 }) async {
-  if (!path.startsWith('/') || path.contains(RegExp(r'[\x00-\x20\x7f]'))) throw HttpError('Bad path: $path');
-  if (!RegExp(r'^[A-Z]+$').hasMatch(method)) throw HttpError('Bad method: $method');
+  if (!path.startsWith('/') || path.contains(RegExp(r'[\x00-\x20\x7f]'))) throw HttpError('Bad path: $path', sent: false);
+  if (!RegExp(r'^[A-Z]+$').hasMatch(method)) throw HttpError('Bad method: $method', sent: false);
   // Checked before a channel is opened, so a bad value never leaks one.
   headers.forEach((k, v) {
     if (!RegExp(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$").hasMatch(k) || v.contains(RegExp(r'[\x00-\x08\x0a-\x1f\x7f]'))) {
-      throw HttpError('Bad header $k (a pasted token with a line break?)');
+      throw HttpError('Bad header $k (a pasted token with a line break?)', sent: false);
     }
   });
   final head = StringBuffer()
@@ -75,10 +78,13 @@ Future<HttpReply> httpRequest(
   head.write('\r\n');
 
   final SSHSocket ch;
+  final opening = open();
   try {
-    ch = await open().timeout(timeout);
+    ch = await opening.timeout(timeout);
   } on TimeoutException {
-    throw HttpError('The web server does not answer.');
+    // A channel that opens later is closed at once, never left open.
+    opening.then((c) => c.destroy(), onError: (_) {});
+    throw HttpError('The web server does not answer.', sent: false);
   }
   final data = BytesBuilder(copy: false);
   final done = Completer<void>();

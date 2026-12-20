@@ -45,7 +45,7 @@ closed.
 
 **Status** (on a computer with WebDAQ) shows the run, the rates, the beam
 current and charge, alarms, slow control and the open problems, read again
-every 10 s. **Logbook** lists the entries and runs, with search, pictures and
+every 20 s. **Logbook** lists the entries and runs, with search, pictures and
 threads; **Write** adds an entry, with photos or files. The first time, paste
 your WebDAQ API token (WebDAQ → Settings → My account → API tokens): a
 read-only one shows everything, writing entries needs one that may write.

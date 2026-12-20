@@ -127,7 +127,40 @@ class Syncs {
     required this.isDaq,
     required this.sameMachine,
     this.route,
+    this.loadMachines,
+    this.saveMachines,
   });
+
+  /// The identities (/etc/machine-id) of the DAQ computers seen so far,
+  /// kept on the device: another entry for one (an alias, a tunnel) is
+  /// then still known as a DAQ.
+  final List<dynamic>? Function()? loadMachines;
+  final Future<void> Function(List<String>)? saveMachines;
+  final _daqMachines = <String>{};
+
+  /// The identity of the computer behind [side], or null (no such file).
+  static Future<String?> machineId(Side side) async {
+    try {
+      final b = await side.read('/etc/machine-id').expand((x) => x).take(200).toList().timeout(const Duration(seconds: 15));
+      final id = String.fromCharCodes(b).trim();
+      return RegExp(r'^[0-9a-f]{16,64}$').hasMatch(id) ? id : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Notes the identity of [host] when it is a DAQ.
+  Future<void> noteMachine(String host, Side side) async {
+    if (!isDaq(host)) return;
+    final id = await machineId(side);
+    if (id != null && _daqMachines.add(id)) await saveMachines?.call([..._daqMachines]);
+  }
+
+  /// Whether the computer behind [side] is a DAQ seen before.
+  Future<bool> isDaqMachine(Side side) async {
+    final id = await machineId(side);
+    return id != null && _daqMachines.contains(id);
+  }
 
   /// The hosts on the way to a host, itself included (jump hosts first).
   final List<String> Function(String hostId)? route;
@@ -184,6 +217,9 @@ class Syncs {
         for (final t in loadTemps?.call() ?? const [])
           if (t is Map && t['host'] is String && t['path'] is String) (host: t['host'] as String, path: t['path'] as String),
       ]);
+    _daqMachines
+      ..clear()
+      ..addAll([for (final m in loadMachines?.call() ?? const []) if (m is String) m]);
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(minutes: 1), (_) => repeatDue());
   }
@@ -264,7 +300,9 @@ class Syncs {
     try {
       sh = await shell?.call(host);
     } catch (_) {}
-    return SftpSide(c, shell: sh);
+    final side = SftpSide(c, shell: sh);
+    await noteMachine(host, side);
+    return side;
   }
 
   /// The source computer's clock (seconds): recent changes are judged by
@@ -274,8 +312,8 @@ class Syncs {
       final sh = await shell?.call(host);
       if (sh != null) {
         // stdout only: a login script's warnings go to stderr.
-        final out = String.fromCharCodes(await sh.run('date +%s', stderr: false).timeout(const Duration(seconds: 15)));
-        final lines = out.trim().split('\n');
+        final r = await runQuiet(sh, 'date +%s', limit: const Duration(seconds: 15));
+        final lines = r.out.trim().split('\n');
         return int.tryParse(lines.last.trim());
       }
     } catch (_) {}
@@ -285,8 +323,15 @@ class Syncs {
   /// Why [pair] may not run, or null: a DAQ as destination, or folders that
   /// overlap on one computer (real paths, links resolved).
   Future<String?> refusal(SyncPair pair, Side src, Side dst) async {
-    if (isDaq(pair.dstHost)) return 'The destination is a DAQ: choose a drive.';
-    if (!sameMachine(pair.srcHost, pair.dstHost)) return null;
+    const daq = 'The destination is a DAQ: choose a drive.';
+    if (isDaq(pair.dstHost)) return daq;
+    for (final s in pair.sources) {
+      if (p.posix.normalize(s.path) == '/' || s.into.contains('/') || s.into == '..') return 'Not a source: ${s.path}';
+    }
+    if (await isDaqMachine(dst)) return daq; // another entry for a DAQ
+    final here = await machineId(dst);
+    final one = sameMachine(pair.srcHost, pair.dstHost) || (here != null && here == await machineId(src));
+    if (!one) return null;
     for (final s in pair.sources) {
       final from = await _real(src, s.path);
       final to = await _real(dst, pair.dstFor(s));
@@ -453,6 +498,15 @@ class Syncs {
           for (final x in g.units) ?runNumber(x.name),
       ].fold<int?>(null, (a, b) => a == null || b > a ? b : a);
       if (n == top) return 'Newest, may be running';
+    }
+    if (newest && !t.known && changed != null) {
+      // Run numbers can be set back: the run changed last may be the one
+      // being taken, whatever its number.
+      final last = [
+        for (final g in found)
+          for (final x in g.units) ?x.newest,
+      ].fold<int?>(null, (a, b) => a == null || b > a ? b : a);
+      if (changed == last) return 'Changed last, may be running';
     }
     return null;
   }

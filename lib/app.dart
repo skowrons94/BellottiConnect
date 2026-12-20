@@ -45,6 +45,8 @@ class App {
         }
       },
       loadTemps: () => store.prefs['syncTemps'] as List?,
+      loadMachines: () => store.prefs['daqMachines'] as List?,
+      saveMachines: (l) => store.setPref('daqMachines', l),
       saveTemps: (l) => store.setPref('syncTemps', l),
       connected: connections.isConnected,
       load: () => store.prefs['syncs'] as List?,

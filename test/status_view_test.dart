@@ -16,7 +16,6 @@ void main() {
       ..currentModule = 'tetramm'
       ..currentConnected = true
       ..current = 1.5
-      ..charge = 123.4
       ..alarms = [Alarm('critical', 'Beamline pressure high', ['2e-5 mbar'], false)]
       ..devices = [Device('Maxi Gauge', 'stale', '', [('Beamline', '2.1e-6 mbar', 'ok')])]
       ..checks = 'warn'
@@ -33,7 +32,6 @@ void main() {
     expect(find.text('Error'), findsOneWidget);
     await t.scrollUntilVisible(find.text('No answer'), 200);
     expect(find.text('1.500 µA'), findsOneWidget);
-    expect(find.text('123.40 µC'), findsOneWidget);
     await t.scrollUntilVisible(find.text('Not read: slow control (older version)'), 200);
     expect(find.text('Warnings'), findsOneWidget);
   });

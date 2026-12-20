@@ -12,6 +12,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -82,8 +83,11 @@ class SftpSide implements Side {
     try {
       final a = await sftp.stat(path);
       return Item(p.posix.basename(path), a.isDirectory, a.size ?? 0, a.modifyTime);
-    } on SftpStatusError {
-      return null;
+    } on SftpStatusError catch (e) {
+      // Only "no such file" means absent: any other error (a stale NFS
+      // handle, no permission) must not let a copy go over a file there.
+      if (e.code == SftpStatusCode.noSuchFile) return null;
+      rethrow;
     }
   }
 
@@ -172,20 +176,25 @@ class SftpSide implements Side {
 /// [s] as one shell word.
 String shellQuote(String s) => "'${s.replaceAll("'", "'\\''")}'";
 
-/// Runs [command] (exit code, stderr); gives up after [limit], closing it.
-Future<({int code, String err})> runQuiet(SSHClient c, String command, {Duration limit = const Duration(seconds: 30)}) async {
-  final s = await c.execute(command).timeout(limit);
-  final err = StringBuffer();
-  final sub = s.stderr.listen((b) => err.write(String.fromCharCodes(b)));
+/// Runs [command] (exit code, stdout, stderr); gives up after [limit],
+/// closing it (also a session that opens only after the limit).
+Future<({int code, String out, String err})> runQuiet(SSHClient c, String command, {Duration limit = const Duration(seconds: 30)}) async {
+  final opening = c.execute(command);
+  final SSHSession s;
   try {
-    await Future.wait([s.stdout.drain<void>(), s.done]).timeout(limit);
+    s = await opening.timeout(limit);
+  } on TimeoutException {
+    opening.then((s) => s.close(), onError: (_) {});
+    rethrow;
+  }
+  final out = BytesBuilder(copy: false), err = BytesBuilder(copy: false);
+  try {
+    await Future.wait([s.stdout.forEach(out.add), s.stderr.forEach(err.add), s.done]).timeout(limit);
   } on TimeoutException {
     s.close();
     rethrow;
-  } finally {
-    await sub.cancel();
   }
-  return (code: s.exitCode ?? -1, err: err.toString());
+  return (code: s.exitCode ?? -1, out: utf8.decode(out.takeBytes(), allowMalformed: true), err: utf8.decode(err.takeBytes(), allowMalformed: true));
 }
 
 /// This device's files (for tests, and for a destination here).

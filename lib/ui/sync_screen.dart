@@ -226,6 +226,10 @@ class _SyncEditScreenState extends State<SyncEditScreen> {
   Future<void> _add(String kind) async {
     final path = await _browse(_src, '', files: kind == 'file');
     if (path == null || !mounted) return;
+    if (p.posix.normalize(path) == '/') {
+      toast('Choose a folder inside /, not / itself.', error: true);
+      return;
+    }
     setState(() => _sources.add(SyncSource(path: path, kind: kind, into: kind == 'file' ? '' : p.posix.basename(path))));
   }
 

@@ -178,6 +178,9 @@ class WebDaqScreen extends StatelessWidget {
 class StatusView extends StatefulWidget {
   const StatusView({super.key, required this.host});
   final Host host;
+
+  /// How many are open, by host (one reader per DAQ is enough).
+  static final shown = <String, int>{};
   @override
   State<StatusView> createState() => _StatusViewState();
 }
@@ -193,9 +196,10 @@ class _StatusViewState extends State<StatusView> with AutomaticKeepAliveClientMi
   @override
   void initState() {
     super.initState();
+    StatusView.shown[widget.host.id] = (StatusView.shown[widget.host.id] ?? 0) + 1;
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
     // Read again while shown, without asking anything.
-    _timer = Timer.periodic(const Duration(seconds: 10), (_) {
+    _timer = Timer.periodic(const Duration(seconds: 20), (_) {
       if (_s != null && !_loading && App.i.connections.isConnected(widget.host.id)) _load(quiet: true);
     });
   }
@@ -203,6 +207,8 @@ class _StatusViewState extends State<StatusView> with AutomaticKeepAliveClientMi
   @override
   void dispose() {
     _timer?.cancel();
+    final n = (StatusView.shown[widget.host.id] ?? 1) - 1;
+    n > 0 ? StatusView.shown[widget.host.id] = n : StatusView.shown.remove(widget.host.id);
     super.dispose();
   }
 
@@ -320,7 +326,6 @@ class StatusList extends StatelessWidget {
               !s.currentConnected ? 'Not connected' : s.current == null ? '–' : '${s.current!.toStringAsFixed(3)} µA',
               color: s.currentConnected ? null : bad(context),
             ),
-            if (s.running && s.charge != null) row('Charge this run', '${s.charge!.toStringAsFixed(2)} µC'),
             if (s.currentError.isNotEmpty) Text(s.currentError, style: TextStyle(color: bad(context))),
           ]),
         if (s.devices.isNotEmpty)
@@ -803,17 +808,20 @@ class _OverviewScreenState extends State<OverviewScreen> {
   }
 }
 
-/// Every 30 s the WebDAQs already connected are read again, without asking
-/// anything: the home screen, the tray and the widget show the result.
+/// Every minute the WebDAQs already connected are read again, without
+/// asking anything: the home screen, the tray and the widget show the
+/// result. A WebDAQ read in the last minute (a Status tab open) is skipped.
 Timer? _watch;
 void startDaqWatch() {
   _watch?.cancel();
   var busy = false;
-  _watch = Timer.periodic(const Duration(seconds: 30), (_) async {
+  _watch = Timer.periodic(const Duration(seconds: 60), (_) async {
     if (busy) return; // a slow host never piles reads up
     busy = true;
     try {
       for (final h in App.i.store.hosts) {
+        final last = App.i.daq[h.id]?.at;
+        if (last != null && DateTime.now().difference(last).inSeconds < 50) continue;
         if (webdaqForward(h) != null && App.i.connections.isConnected(h.id)) {
           await withWebDaq(null, h, (d) => d.status());
         }

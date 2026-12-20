@@ -52,6 +52,7 @@ Future<void> runAction(String action) async {
     case 'terminal':
       await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => TerminalScreen(host: host)));
     case 'daq':
+      if (StatusView.shown.containsKey(host.id)) return; // already open: one reader per DAQ
       await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => WebDaqScreen(host: host)));
   }
 }

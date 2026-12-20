@@ -11,10 +11,15 @@ import 'dart:typed_data';
 import 'http_over_ssh.dart';
 
 class WebDaqError implements Exception {
-  WebDaqError(this.message, {this.status = 0, this.code = ''});
+  WebDaqError(this.message, {this.status = 0, this.code = '', this.sent = true});
   final String message;
   final int status;
   final String code;
+  final bool sent;
+
+  /// A write may have been done though no answer came: the request went
+  /// out and the answer was lost (a refusal or an unsent request: not).
+  bool get maybeDone => status == 0 && sent;
 
   /// The token is missing, wrong, revoked or expired: ask for a new one.
   bool get badToken => status == 401 || (status == 422 && code.isEmpty);
@@ -44,7 +49,7 @@ class WebDaq {
         timeout: timeout ?? const Duration(seconds: 20),
       );
     } on HttpError catch (e) {
-      throw WebDaqError('WebDAQ: ${e.message}');
+      throw WebDaqError('WebDAQ: ${e.message}', sent: e.sent);
     }
     if (r.status == 200 || r.status == 201) {
       try {
@@ -189,8 +194,8 @@ class WebDaq {
         final many = c['latest_measurements'];
         s.current = one is num ? one.toDouble() : (many is Map && many.isNotEmpty ? (many.values.first as num?)?.toDouble() : null);
         s.currentError = '${c['module_error'] ?? c['last_error'] ?? ''}';
-        final q = await get('/current/accumulated');
-        s.charge = q is num ? q.toDouble() : null;
+        // Not /current/accumulated: WebDAQ resets the current module from
+        // that request when its thread has stopped, a run going or not.
       }),
       part('alarms', () async {
         final a = Map<String, dynamic>.from(await get('/notifications/alarms/summary') as Map);
@@ -274,7 +279,6 @@ class Status {
   bool currentConnected = false;
   double? current; // µA
   String currentError = '';
-  double? charge; // µC, this run
   List<Alarm> alarms = [];
   bool muted = false;
   String checks = ''; // ok, warn, bad

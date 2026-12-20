@@ -13,6 +13,7 @@ import '../app.dart';
 import '../model.dart';
 import '../ssh.dart';
 import '../store.dart';
+import '../sync.dart';
 import '../transfer.dart';
 
 /// Browse a computer's files; download files or whole folders, upload.
@@ -45,6 +46,8 @@ class _FilesScreenState extends State<FilesScreen> {
 
   /// The connection's SFTP session (a new one after a reconnect).
   /// Errors become a message (null), never an endless spinner.
+  bool _noted = false;
+
   Future<SftpClient?> _client() async {
     final conns = App.i.connections;
     if (conns.isConnected(widget.host.id)) {
@@ -115,6 +118,10 @@ class _FilesScreenState extends State<FilesScreen> {
         if (da != db) return da ? -1 : 1;
         return a.filename.toLowerCase().compareTo(b.filename.toLowerCase());
       });
+      if (!_noted) {
+        _noted = true;
+        App.i.syncs.noteMachine(widget.host.id, SftpSide(sftp)); // a DAQ's identity
+      }
       if (!mounted) return;
       setState(() {
         _linkDirs = linkDirs;
@@ -188,9 +195,19 @@ class _FilesScreenState extends State<FilesScreen> {
     if (dir != null) await _upload([dir]);
   }
 
+  /// Whether this computer is a DAQ (also under another entry): nothing
+  /// is ever written there from here.
+  Future<bool> _refuseDaq(SftpClient sftp) async {
+    if (_daq || await App.i.syncs.isDaqMachine(SftpSide(sftp))) {
+      toast('This computer is a DAQ: nothing is written there from here.', error: true);
+      return true;
+    }
+    return false;
+  }
+
   Future<void> _upload(List<String> locals) async {
     final sftp = await _client();
-    if (sftp == null) return;
+    if (sftp == null || await _refuseDaq(sftp)) return;
     // Files already there are kept: an upload only adds (it says which).
     final t = App.i.transfers.upload(sftp, locals, _path);
     final dir = _path;
@@ -203,7 +220,9 @@ class _FilesScreenState extends State<FilesScreen> {
     final name = await askText(context, title: 'New folder', label: 'Name in $_path', ok: 'Create');
     if (name == null || name.trim().isEmpty) return;
     try {
-      await (await _client())?.mkdir(p.posix.join(_path, name.trim()));
+      final sftp = await _client();
+      if (sftp == null || await _refuseDaq(sftp)) return;
+      await sftp.mkdir(p.posix.join(_path, name.trim()));
       await _list(_path);
     } catch (e) {
       toast('$e', error: true);

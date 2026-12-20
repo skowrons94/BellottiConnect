@@ -15,7 +15,7 @@ Future<void> main(List<String> args) async {
   stdout.writeln('experiment: ${s.experiment}');
   stdout.writeln('run: ${s.running ? 'running' : 'idle'} ${s.run} started ${s.started}');
   stdout.writeln('boards: ${s.boardCount} (${s.boardsFailed} failed); rates ${s.boards.map((b) => '${b.name} ${rate(b.rate)}').join(', ')}');
-  stdout.writeln('current: ${s.currentModule} connected=${s.currentConnected} ${s.current} µA, charge ${s.charge} µC');
+  stdout.writeln('current: ${s.currentModule} connected=${s.currentConnected} ${s.current} µA');
   stdout.writeln('alarms: ${s.alarms.map((a) => '${a.severity} ${a.title}').join('; ')} muted=${s.muted}');
   stdout.writeln('checks: ${s.checks} ${s.problems}');
   stdout.writeln('devices: ${s.devices.map((x) => '${x.label}=${x.state} ${x.readings}').join('; ')}');

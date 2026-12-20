@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../app.dart';
 import '../model.dart';
 import '../store.dart';
+import '../webdaq.dart';
 import 'webdaq_screen.dart';
 
 /// A new logbook entry, with photos or files, written with the person's
@@ -33,7 +34,32 @@ class _WriteEntryScreenState extends State<WriteEntryScreen> {
   /// The entry once written, and the files attached to it: a second Send
   /// (after a slow answer) attaches only the rest, never a second entry.
   String? _id;
-  bool _tried = false; // a Send was attempted (its answer may have been lost)
+  bool _maybe = false; // a Send went out and its answer was lost
+  final _maybeFiles = <(String, Uint8List)>[]; // attachments likewise
+
+  /// Fields locked: written, or perhaps written (found by these words).
+  bool get _locked => _id != null || _maybe;
+
+  static String _words(String s) => s.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).join(' ');
+
+  /// Entries by this account with the same type, subject, text and run
+  /// (newest first). Taken before the first Send too: an entry found
+  /// after a lost answer is mine only if it was not there before.
+  Future<List<String>> _same(WebDaq d) async {
+    final me = '${((await d.get('/me')) as Map)['username'] ?? ''}';
+    final subject = _words(_subject.text);
+    final text = _text.text.replaceAll('\r\n', '\n').trim();
+    final q = subject.isNotEmpty ? subject : _words(text).split(' ').take(8).join(' ');
+    final page = await d.timeline(query: q, limit: 20);
+    final run = int.tryParse(_run.text.trim());
+    return [
+      for (final i in page.items)
+        if (i.entry case final e?)
+          if (e.author == me && _words(e.subject) == subject && e.text.replaceAll('\r\n', '\n').trim() == text && e.run == run) e.id,
+    ];
+  }
+
+  Set<String>? _before; // the same entries before the first Send
   /// Attached files, by the file itself (not its place in the list).
   final _attached = <(String, Uint8List)>{};
 
@@ -94,26 +120,36 @@ class _WriteEntryScreenState extends State<WriteEntryScreen> {
     setState(() => _sending = true);
     final failed = <String>[];
     final ok = await withWebDaq(context, widget.host, (d) async {
-      // A Send before may have written the entry and lost the answer: look
-      // for it (same subject, by me, minutes ago) before writing another.
-      if (_id == null && _tried && _subject.text.trim().isNotEmpty) {
-        final me = '${((await d.get('/me')) as Map)['username'] ?? ''}';
-        final page = await d.timeline(query: _subject.text.trim(), limit: 10);
-        final since = DateTime.now().subtract(const Duration(minutes: 10));
-        _id = page.items
-            .map((i) => i.entry)
-            .where((e) => e != null && e.author == me && e.subject == _subject.text.trim() && (e.created?.isAfter(since) ?? false))
-            .firstOrNull
-            ?.id;
+      // A Send before went out and its answer was lost: the entry may be
+      // written. Look for it (mine, the same words) before writing another.
+      if (_id == null && _maybe && _before != null) {
+        _id = (await _same(d)).where((id) => !_before!.contains(id)).firstOrNull;
       }
-      _tried = true;
-      _id ??= await d.write(
-        type: _type ?? 'note',
-        subject: _subject.text.trim(),
-        text: _text.text.trim(),
-        run: run,
-        tags: [for (final t in _tags.text.split(',')) if (t.trim().isNotEmpty) t.trim()],
-      );
+      if (_id == null) {
+        _before ??= (await _same(d)).toSet();
+        try {
+          _id = await d.write(
+            type: _type ?? 'note',
+            subject: _subject.text.trim(),
+            text: _text.text.trim(),
+            run: run,
+            tags: [for (final t in _tags.text.split(',')) if (t.trim().isNotEmpty) t.trim()],
+          );
+          _maybe = false;
+        } on WebDaqError catch (e) {
+          _maybe = e.maybeDone; // a refusal, or nothing sent: certainly not written
+          if (!_maybe) _before = null; // the words may change before the next Send
+          rethrow;
+        }
+      }
+      if (_maybeFiles.isNotEmpty) {
+        // Attachments whose answer was lost: the ones there are done.
+        final there = {for (final a in (await d.entry(_id!)).attachments) a.name.toLowerCase()};
+        for (final f in _maybeFiles) {
+          if (there.contains(f.$1.toLowerCase())) _attached.add(f);
+        }
+        _maybeFiles.clear();
+      }
       for (final file in List.of(_files)) {
         final (name, bytes) = file;
         if (_attached.any((a) => identical(a, file))) continue;
@@ -121,6 +157,7 @@ class _WriteEntryScreenState extends State<WriteEntryScreen> {
           await d.attach(_id!, name, bytes);
           _attached.add(file);
         } catch (e) {
+          if (e is WebDaqError && e.maybeDone) _maybeFiles.add(file);
           failed.add('$name ($e)');
         }
       }
@@ -187,14 +224,14 @@ class _WriteEntryScreenState extends State<WriteEntryScreen> {
               initialValue: _type,
               decoration: const InputDecoration(labelText: 'Type'),
               items: [for (final (v, l) in _types) DropdownMenuItem(value: v, child: Text(l))],
-              onChanged: _id != null ? null : (v) => setState(() => _type = v),
+              onChanged: _locked ? null : (v) => setState(() => _type = v),
             ),
           const SizedBox(height: 12),
-          TextField(controller: _subject, enabled: _id == null, decoration: const InputDecoration(labelText: 'Subject'), textCapitalization: TextCapitalization.sentences),
+          TextField(controller: _subject, enabled: !_locked, decoration: const InputDecoration(labelText: 'Subject'), textCapitalization: TextCapitalization.sentences),
           const SizedBox(height: 12),
           TextField(
             controller: _text,
-            enabled: _id == null,
+            enabled: !_locked,
             minLines: 5,
             maxLines: 14,
             textCapitalization: TextCapitalization.sentences,
@@ -204,10 +241,10 @@ class _WriteEntryScreenState extends State<WriteEntryScreen> {
           Row(
             children: [
               Expanded(
-                child: TextField(controller: _run, enabled: _id == null, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Run')),
+                child: TextField(controller: _run, enabled: !_locked, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Run')),
               ),
               const SizedBox(width: 12),
-              Expanded(flex: 2, child: TextField(controller: _tags, enabled: _id == null, decoration: const InputDecoration(labelText: 'Tags, comma separated'))),
+              Expanded(flex: 2, child: TextField(controller: _tags, enabled: !_locked, decoration: const InputDecoration(labelText: 'Tags, comma separated'))),
             ],
           ),
           const SizedBox(height: 16),

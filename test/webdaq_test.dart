@@ -9,8 +9,10 @@ import 'package:flutter_test/flutter_test.dart';
 Future<HttpServer> fakeWebDaq({bool running = true}) async {
   final s = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   final methods = <String>[];
+  final paths = <String>[];
   s.listen((r) async {
     methods.add(r.method);
+    paths.add(r.uri.path);
     Object? body;
     var status = 200;
     if (r.headers.value('authorization') != 'Bearer wdq_good') {
@@ -29,7 +31,6 @@ Future<HttpServer> fakeWebDaq({bool running = true}) async {
         ],
         '/experiment/get_board_status' => {'0': {'failed': false, 'failures': 0}, '1': {'failed': true, 'failures': 2}},
         '/current/status' => {'module_type': 'tetramm', 'connected': true, 'latest_measurement': 1.5},
-        '/current/accumulated' => 123.4,
         '/notifications/alarms/summary' => {
           'active': [{'severity': 'critical', 'title': 'Beamline pressure high', 'lines': ['2e-5 mbar'], 'state': 'active'}],
           'counts': {'critical': 1}, 'mute': null,
@@ -61,10 +62,12 @@ Future<HttpServer> fakeWebDaq({bool running = true}) async {
     await r.response.close();
   });
   fakeMethods[s] = methods;
+  fakePaths[s] = paths;
   return s;
 }
 
 final fakeMethods = Expando<List<String>>();
+final fakePaths = Expando<List<String>>();
 
 void main() {
   late HttpServer server;
@@ -82,13 +85,20 @@ void main() {
     expect(s.totalRate, 1500);
     expect(s.boards.where((b) => b.failed).length, 1);
     expect((s.boardCount, s.boardsFailed), (2, 1));
-    expect((s.current, s.charge, s.currentConnected), (1.5, 123.4, true));
+    expect((s.current, s.currentConnected), (1.5, true));
     expect(s.alarms.single.title, 'Beamline pressure high');
     expect((s.checks, s.problems.single), ('warn', 'Disk'));
     expect(s.openEntries.single.subject, 'Gauge 2 noisy');
     // An older WebDAQ without slow control: only that part is missing.
     expect(s.gaps.keys, ['slow control']);
     expect(fakeMethods[server]!.toSet(), {'GET'});
+    // Only pages that only read: /current/accumulated resets the current
+    // module when its thread has stopped.
+    expect(fakePaths[server]!.toSet(), {
+      '/me', '/experiment/get_run_status', '/experiment/get_run_number', '/experiment/get_start_time',
+      '/experiment/stats', '/experiment/get_board_status', '/current/status', '/notifications/alarms/summary',
+      '/diagnostics/summary', '/slow_control/devices', '/logbook/open',
+    });
   });
 
   test('idle: the next run number and no rates', () async {
@@ -134,5 +144,19 @@ void main() {
     expect(span(const Duration(seconds: 35)), '35 s');
     expect(rate(1500), '1.50 k/s');
     expect(rate(3.25), '3.3 /s');
+  });
+
+  test('a refused write was certainly not done; a lost answer may have been', () async {
+    server = await fakeWebDaq();
+    final refused = await daq('wdq_bad').write(type: 'note', subject: 's', text: 't').then<Object?>((_) => null, onError: (Object e) => e);
+    expect((refused as WebDaqError).maybeDone, isFalse);
+    // A server that reads the request and closes without an answer.
+    final mute = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(mute.close);
+    mute.listen((c) => c.listen((_) => c.destroy()));
+    final lost = await WebDaq(() => SSHSocket.connect('127.0.0.1', mute.port), 'wdq_good')
+        .write(type: 'note', subject: 's', text: 't')
+        .then<Object?>((_) => null, onError: (Object e) => e);
+    expect((lost as WebDaqError).maybeDone, isTrue);
   });
 }

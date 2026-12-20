@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:bellotti_connect/sync.dart';
 import 'package:bellotti_connect/syncs.dart';
@@ -15,13 +16,23 @@ RunInfo unit(String name, RunSync state, {int mtime = 1}) {
   };
 }
 
+/// Another computer: its own identity.
+class Elsewhere extends LocalSide {
+  Elsewhere(this.id);
+  final String id;
+  @override
+  Stream<Uint8List> read(String path) =>
+      path == '/etc/machine-id' ? Stream.value(Uint8List.fromList('$id\n'.codeUnits)) : super.read(path);
+}
+
 /// A drive where removing fails (a broken connection).
 class Stuck extends LocalSide {
   @override
   Future<bool> removeTemp(String path) async => false;
 }
 
-Syncs syncs({({bool known, int? run}) taking = (known: false, run: null), bool daq = false, bool same = false, List<dynamic>? temps}) => Syncs(
+Syncs syncs({({bool known, int? run}) taking = (known: false, run: null), bool daq = false, bool same = false, List<dynamic>? temps, List<dynamic>? machines}) => Syncs(
+  loadMachines: () => machines,
   loadTemps: () => temps,
   saveTemps: (_) async {},
   route: (id) => id == 'b' ? ['jump', 'b'] : [id],
@@ -47,11 +58,11 @@ void main() {
   final runs = SyncSource(path: '/data/exp/data', kind: 'runs');
   final found = [
     SourceUnits(runs, [
-      unit('run1', RunSync.same),
-      unit('run2', RunSync.missing),
-      unit('run3', RunSync.conflict),
-      unit('run4', RunSync.partial),
-      unit('run5', RunSync.missing),
+      unit('run1', mtime: 1, RunSync.same),
+      unit('run2', mtime: 2, RunSync.missing),
+      unit('run3', mtime: 3, RunSync.conflict),
+      unit('run4', mtime: 4, RunSync.partial),
+      unit('run5', mtime: 5, RunSync.missing),
     ]),
   ];
   final pr = pair('/data/exp/data', '/disks/luna/x');
@@ -60,6 +71,14 @@ void main() {
     final s = syncs();
     expect(s.pending(pr, found).map((c) => c.$2.name), ['run2', 'run4']);
     expect(s.heldBack(pr, found, found.first.units.last), isTrue);
+  });
+
+  test('state unknown: the run changed last is held back too, whatever its number', () {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final set = [SourceUnits(runs, [unit('run7', RunSync.missing, mtime: now - 3600), unit('run3', RunSync.missing, mtime: now - 1800)])];
+    expect(syncs().holdReason(pr, set, set.first.units.last), startsWith('Changed last'));
+    expect(syncs().holdReason(pr, set, set.first.units.first), startsWith('Newest'));
+    expect(syncs(taking: (known: true, run: null)).pending(pr, set).length, 2);
   });
 
   test('a run known to be taken is held back; known idle, nothing is', () {
@@ -77,7 +96,16 @@ void main() {
     final link = Link(p.join(root.path, 'alias'))..createSync(data.path);
     expect(await syncs(same: true).refusal(pair(data.path, p.join(link.path, 'copy')), side, side), contains('overlap'));
     expect(await syncs(same: true).refusal(pair(data.path, p.join(root.path, 'elsewhere')), side, side), isNull);
-    expect(await syncs().refusal(pair(data.path, data.path), side, side), isNull); // two computers
+    final a = Elsewhere('0123456789abcdef0123456789abcdef'), b = Elsewhere('fedcba9876543210fedcba9876543210');
+    expect(await syncs().refusal(pair(data.path, data.path), a, b), isNull); // two computers
+    // Two entries, one computer (by its identity): the overlap is seen.
+    expect(await syncs().refusal(pair(data.path, p.join(data.path, 'copy')), a, a), contains('overlap'));
+    // Another entry for a DAQ seen before is refused as well.
+    final seen = syncs(machines: [b.id])..start();
+    addTearDown(seen.dispose);
+    expect(await seen.refusal(pair(data.path, '/x'), a, b), contains('DAQ'));
+    // Not a folder to copy: /.
+    expect(await syncs().refusal(pair('/', '/x'), a, b), startsWith('Not a source'));
   });
 
   test('anything changed in the last minutes is held back, whatever the run state', () {

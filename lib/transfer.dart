@@ -211,7 +211,9 @@ class Transfers {
           var there = true;
           try {
             await sftp.stat(dst);
-          } on SftpStatusError {
+          } on SftpStatusError catch (e) {
+            // Only "no such file" is absent; any other error stops here.
+            if (e.code != SftpStatusCode.noSuchFile) rethrow;
             there = false;
           }
           if (there) {
