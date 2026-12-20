@@ -62,8 +62,15 @@ class SyncPair {
     required this.dstDir,
     required this.sources,
     this.repeatMinutes = 0,
+    this.verify = true,
   });
   final String id;
+
+  /// Compare checksums of what was just copied (worked out on each computer).
+  bool verify;
+
+  /// Files whose copy differs from the source, from the last check.
+  List<String> differs = [];
   String name, srcHost, dstHost, dstDir;
   List<SyncSource> sources;
 
@@ -85,6 +92,8 @@ class SyncPair {
     'dstDir': dstDir,
     'sources': [for (final s in sources) s.toJson()],
     'repeatMinutes': repeatMinutes,
+    if (!verify) 'verify': false,
+    if (differs.isNotEmpty) 'differs': differs,
     if (lastAt != null) 'lastAt': lastAt!.toIso8601String(),
     'lastResult': lastResult,
   };
@@ -101,7 +110,9 @@ class SyncPair {
       if (j['sources'] == null && j['srcDir'] != null) SyncSource(path: '${j['srcDir']}', kind: 'runs'),
     ],
     repeatMinutes: (j['repeatMinutes'] as num?)?.toInt() ?? 0,
+    verify: j['verify'] != false,
   )
+    ..differs = [for (final d in (j['differs'] as List? ?? const [])) '$d']
     ..lastAt = DateTime.tryParse('${j['lastAt']}')
     ..lastResult = '${j['lastResult'] ?? ''}';
 }
@@ -119,9 +130,15 @@ class SourceUnits {
 enum JobState { comparing, copying, done, failed, cancelled }
 
 class SyncJob {
-  SyncJob(this.pair, {required this.auto});
+  SyncJob(this.pair, {required this.auto, this.checkOnly = false});
   final SyncPair pair;
   final bool auto;
+
+  /// Only compares checksums (Verify), copies nothing.
+  final bool checkOnly;
+
+  /// Files checked: the same, different, not known.
+  int same = 0, differs = 0, unknown = 0;
   final progress = SyncProgress();
   JobState state = JobState.comparing;
   String? error;
@@ -471,6 +488,11 @@ class Syncs {
             onTemp: (tmp, open) => _noteTemp(pair.dstHost, tmp, open),
           );
         }
+        if (pair.verify && !pr.cancelled) {
+          await _check(job, src, dst, [
+            for (final (s, u) in fresh) (s, [for (final f in u.toSend) f.rel]),
+          ]);
+        }
         job.state = pr.cancelled ? JobState.cancelled : (pr.failed.isEmpty ? JobState.done : JobState.failed);
         if (pr.failed.isNotEmpty) {
           job.error = '${pr.failed.length} file${pr.failed.length == 1 ? '' : 's'} not copied: ${pr.failed.take(3).join('; ')}'
@@ -484,8 +506,87 @@ class Syncs {
       final now = pairs.where((x) => x.id == pair.id).firstOrNull ?? pair;
       final n = job.runs;
       now.lastAt = DateTime.now();
+      final checked = job.same + job.differs + job.unknown == 0
+          ? ''
+          : job.differs > 0
+          ? ' · ${job.differs} differ'
+          : job.unknown > 0
+          ? ' · ${job.same} checked, ${job.unknown} not'
+          : ' · checked';
       now.lastResult = switch (job.state) {
-        JobState.done => n == 0 ? 'Nothing new' : '$n copied',
+        JobState.done => n == 0 ? 'Nothing new' : '$n copied$checked',
+        JobState.cancelled => 'Stopped',
+        _ => 'Failed: ${job.error}',
+      };
+      jobs.removeWhere((j) => !j.running && j != job && j.pair.id == pair.id);
+      await persist();
+    }();
+    return job;
+  }
+
+  /// Compares checksums of [files] (by source) and notes the ones that
+  /// differ on the pair; a file that is the same again leaves that list.
+  Future<void> _check(SyncJob job, Side src, Side dst, List<(SyncSource, List<String>)> files) async {
+    final pr = job.progress;
+    final now = pairs.where((x) => x.id == job.pair.id).firstOrNull ?? job.pair;
+    pr
+      ..filesDone = 0
+      ..filesTotal = files.fold(0, (a, f) => a + f.$2.length);
+    for (final (s, rels) in files) {
+      if (pr.cancelled) break;
+      final base = s.isFile ? p.posix.dirname(s.path) : s.path;
+      final dir = job.pair.dstFor(s);
+      final r = await verifyFiles(src, base, dst, dir, rels, pr, onProgress: () => changed(force: false));
+      for (final e in r.entries) {
+        final where = p.posix.join(dir, e.key);
+        switch (e.value) {
+          case Check.same:
+            job.same++;
+            now.differs.remove(where);
+          case Check.differs:
+            job.differs++;
+            if (!now.differs.contains(where)) now.differs.add(where);
+          case Check.unknown:
+            job.unknown++;
+        }
+      }
+    }
+  }
+
+  /// Compares checksums of the chosen units' files that are on both sides
+  /// (copies nothing). Held-back units are left out: a DAQ taking data is
+  /// not read twice.
+  SyncJob verifyCopies(SyncPair pair, List<(SyncSource, RunInfo)> chosen) {
+    final running = runningFor(pair);
+    if (running != null) return running;
+    final job = SyncJob(pair, auto: false, checkOnly: true)
+      ..state = JobState.copying
+      ..runs = chosen.length;
+    jobs.insert(0, job);
+    changed();
+    () async {
+      try {
+        final src = await _side(pair.srcHost);
+        final dst = await _side(pair.dstHost);
+        final clock = await _clock(pair.srcHost);
+        if (clock != null) _srcNow[pair.id] = clock;
+        final todo = <(SyncSource, List<String>)>[
+          for (final (s, u) in chosen)
+            if (holdReason(pair, const [], u, newest: false) == null)
+              (s, [for (final f in u.files) if (!u.toSend.contains(f)) f.rel]),
+        ];
+        await _check(job, src, dst, todo);
+        job.state = job.progress.cancelled ? JobState.cancelled : JobState.done;
+      } catch (e) {
+        job.state = job.progress.cancelled ? JobState.cancelled : JobState.failed;
+        job.error = e is StateError ? e.message : '$e';
+      }
+      final now = pairs.where((x) => x.id == pair.id).firstOrNull ?? pair;
+      now.lastAt = DateTime.now();
+      now.lastResult = switch (job.state) {
+        JobState.done => job.differs > 0
+            ? '${job.differs} differ'
+            : '${job.same} files the same${job.unknown > 0 ? ', ${job.unknown} not checked' : ''}',
         JobState.cancelled => 'Stopped',
         _ => 'Failed: ${job.error}',
       };

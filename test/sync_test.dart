@@ -168,6 +168,22 @@ void main() {
     expect((await compareRun(side, src, side, dst, 'run2.root')).state, RunSync.same);
   });
 
+  test('checksums: the same file, a changed one, one that cannot be read', () async {
+    final d = Directory.systemTemp.createTempSync('bcsum');
+    for (final side in ['a', 'b']) {
+      File(p.join(d.path, side, 'run1', 'x.bin'))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('same');
+      File(p.join(d.path, side, 'run1', 'y.bin')).writeAsStringSync(side);
+    }
+    final s = LocalSide();
+    final r = await verifyFiles(s, p.join(d.path, 'a'), s, p.join(d.path, 'b'), ['run1/x.bin', 'run1/y.bin', 'run1/z.bin'], SyncProgress());
+    expect(r, {'run1/x.bin': Check.same, 'run1/y.bin': Check.differs, 'run1/z.bin': Check.unknown});
+    expect(windowsPath('/D:/WebDAQ/experiments/27Al'), r'D:\WebDAQ\experiments\27Al');
+    expect(windowsPath('/home/luna'), isNull);
+    d.deleteSync(recursive: true);
+  });
+
   test('shell quoting keeps a name one word', () {
     expect(shellQuote("it's -n \$(x).bin"), "'it'\\''s -n \$(x).bin'");
   });

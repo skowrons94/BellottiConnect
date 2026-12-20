@@ -16,6 +16,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:dartssh2/dartssh2.dart';
 import 'package:path/path.dart' as p;
 
@@ -52,6 +53,22 @@ abstract class Side {
 
   /// The real path (symbolic links resolved), for overlap checks.
   Future<String> real(String path);
+
+  /// The SHA-256 of [path] (hex), worked out on that computer, or null when
+  /// it cannot be (no shell there).
+  Future<String?> checksum(String path);
+}
+
+/// How long one file's checksum may take (a large raw file on a busy disk).
+const checksumLimit = Duration(minutes: 30);
+
+final _hex64 = RegExp(r'\b[0-9a-fA-F]{64}\b');
+
+/// A Windows path as SFTP shows it (/D:/WebDAQ/x) for a Windows program.
+String? windowsPath(String path) {
+  final m = RegExp(r'^/?([A-Za-z]):(/.*)?$').firstMatch(path);
+  if (m == null) return null;
+  return '${m.group(1)}:${(m.group(2) ?? '/').replaceAll('/', r'\')}';
 }
 
 /// The temporary name of a copy in progress: hidden, recognisable, never a
@@ -171,6 +188,28 @@ class SftpSide implements Side {
 
   @override
   Future<String> real(String path) => sftp.absolute(path);
+
+  /// Linux: sha256sum at the lowest priority (a DAQ keeps writing at full
+  /// speed). Windows: certutil. Only the sum comes back, never the data.
+  @override
+  Future<String?> checksum(String path) async {
+    final sh = shell;
+    if (sh == null) return null;
+    final win = windowsPath(path);
+    final command = win != null
+        ? 'certutil -hashfile "$win" SHA256'
+        : 'if command -v ionice >/dev/null; then nice -n 19 ionice -c3 sha256sum -- ${shellQuote(path)}; '
+              'else nice -n 19 sha256sum -- ${shellQuote(path)}; fi';
+    try {
+      final r = await runQuiet(sh, command, limit: checksumLimit);
+      if (r.code != 0) return null;
+      // Older certutil prints the sum in pairs: "ab cd …".
+      final text = win != null ? r.out.replaceAll(' ', '') : r.out;
+      return _hex64.firstMatch(text)?.group(0)?.toLowerCase();
+    } catch (_) {
+      return null;
+    }
+  }
 }
 
 /// [s] as one shell word.
@@ -275,6 +314,15 @@ class LocalSide implements Side {
       return await Directory(path).resolveSymbolicLinks();
     } catch (_) {
       return p.normalize(p.absolute(path));
+    }
+  }
+
+  @override
+  Future<String?> checksum(String path) async {
+    try {
+      return (await sha256.bind(File(path).openRead()).first).toString();
+    } catch (_) {
+      return null;
     }
   }
 }
@@ -536,4 +584,25 @@ int? runNumber(String name) {
   final m = RegExp(r'^run(\d+)(?:[._].*)?$', caseSensitive: false).firstMatch(name);
   if (m == null || name.contains('.overwritten-')) return null;
   return int.parse(m.group(1)!);
+}
+
+/// One file's check: the same on both sides, different, or not known.
+enum Check { same, differs, unknown }
+
+/// Compares the checksums of [files] (paths in their unit, under [srcDir]
+/// and [dstDir]) on both computers, one file at a time. Stops on [pr]'s Stop.
+Future<Map<String, Check>> verifyFiles(Side src, String srcDir, Side dst, String dstDir, List<String> files, SyncProgress pr, {void Function()? onProgress}) async {
+  final out = <String, Check>{};
+  for (final rel in files) {
+    if (pr.cancelled) break;
+    pr.current = 'Checking $rel';
+    onProgress?.call();
+    final a = await src.checksum(p.posix.join(srcDir, rel));
+    final b = a == null ? null : await dst.checksum(p.posix.join(dstDir, rel));
+    out[rel] = a == null || b == null ? Check.unknown : (a == b ? Check.same : Check.differs);
+    pr.filesDone++;
+    onProgress?.call();
+  }
+  pr.current = '';
+  return out;
 }

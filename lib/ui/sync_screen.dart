@@ -189,6 +189,7 @@ class _SyncEditScreenState extends State<SyncEditScreen> {
     super.dispose();
   }
   late int _repeat = widget.pair?.repeatMinutes ?? 0;
+  late bool _verify = widget.pair?.verify ?? true;
   late final List<SyncSource> _sources = [for (final s in widget.pair?.sources ?? const <SyncSource>[]) SyncSource.fromJson(s.toJson())];
 
   @override
@@ -261,7 +262,9 @@ class _SyncEditScreenState extends State<SyncEditScreen> {
       dstDir: p.posix.normalize(dd),
       sources: _sources,
       repeatMinutes: _repeat,
+      verify: _verify,
     )
+      ..differs = widget.pair?.differs ?? []
       ..lastAt = widget.pair?.lastAt
       ..lastResult = widget.pair?.lastResult ?? '';
     if (src == dst) {
@@ -309,7 +312,23 @@ class _SyncEditScreenState extends State<SyncEditScreen> {
               title: Text(s.shown),
               subtitle: Text('${s.path}\nto ${s.into.isEmpty ? '(the destination folder)' : '${s.into}/'}'),
               isThreeLine: true,
-              trailing: IconButton(tooltip: 'Remove', icon: const Icon(Icons.close), onPressed: () => setState(() => _sources.removeAt(i))),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!s.isFile)
+                    DropdownButton<String>(
+                      value: s.files,
+                      underline: const SizedBox.shrink(),
+                      items: const [
+                        DropdownMenuItem(value: 'all', child: Text('All')),
+                        DropdownMenuItem(value: 'raw', child: Text('Raw')),
+                        DropdownMenuItem(value: 'root', child: Text('ROOT')),
+                      ],
+                      onChanged: (v) => setState(() => s.files = v ?? 'all'),
+                    ),
+                  IconButton(tooltip: 'Remove', icon: const Icon(Icons.close), onPressed: () => setState(() => _sources.removeAt(i))),
+                ],
+              ),
             ),
           Wrap(
             spacing: 8,
@@ -363,6 +382,12 @@ class _SyncEditScreenState extends State<SyncEditScreen> {
           ),
           const SizedBox(height: 8),
           Text('Repeats run while both computers are connected, and leave out the run being taken.', style: t.bodySmall?.copyWith(color: muted)),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Check checksums after copying'),
+            value: _verify,
+            onChanged: (v) => setState(() => _verify = v),
+          ),
         ],
       ),
     );
@@ -602,6 +627,21 @@ class _SyncRunsScreenState extends State<SyncRunsScreen> {
     }
   });
 
+  /// Compares checksums of everything already copied (not held back).
+  void _verify() {
+    final found = _found ?? const <SourceUnits>[];
+    final units = [
+      for (final g in found)
+        for (final u in g.units)
+          if (u.toSend.length < u.files.length) (g.source, u),
+    ];
+    if (units.isEmpty) {
+      toast('Nothing copied yet.');
+      return;
+    }
+    App.i.syncs.verifyCopies(pair, units);
+  }
+
   @override
   Widget build(BuildContext context) {
     final job = App.i.syncs.runningFor(pair);
@@ -619,10 +659,12 @@ class _SyncRunsScreenState extends State<SyncRunsScreen> {
           IconButton(tooltip: 'Compare again', icon: const Icon(Icons.refresh), onPressed: _comparing || job != null ? null : _compare),
           PopupMenuButton<String>(
             enabled: found != null && job == null,
-            onSelected: _choose,
+            onSelected: (v) => v == 'verify' ? _verify() : _choose(v),
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'all', child: Text('Choose all with something missing')),
               PopupMenuItem(value: 'none', child: Text('Choose none')),
+              PopupMenuDivider(),
+              PopupMenuItem(value: 'verify', child: Text('Verify copies (checksums)')),
             ],
           ),
         ],
@@ -694,7 +736,10 @@ class _SyncRunsScreenState extends State<SyncRunsScreen> {
     final hold = App.i.syncs.holdReason(pair, found, u);
     final conflicts = u.conflicts.isEmpty ? '' : ' · ${u.conflicts.length} differ on the drive, kept';
     final links = u.links == 0 ? '' : ' · ${u.links} link${u.links == 1 ? '' : 's'} not copied';
+    final dir = pair.dstFor(s);
+    final damaged = u.files.where((f) => pair.differs.contains(p.posix.join(dir, f.rel))).length;
     final (label, color) = switch (u.state) {
+      _ when damaged > 0 => ('$damaged file${damaged == 1 ? '' : 's'} differ from the DAQ (checksum), kept$links', bad(context)),
       RunSync.same => ('Copied$links', good(context)),
       RunSync.conflict => ('${u.conflicts.length} file${u.conflicts.length == 1 ? '' : 's'} differ on the drive, kept$links', bad(context)),
       _ when hold != null => ('$hold · ${humanBytes(u.bytesToSend)}', warn(context)),
