@@ -60,12 +60,23 @@ Future<({String user, String password})?> _login(BuildContext context, {bool ret
 }
 
 /// Starts the LNGS VPN; true when it was started here (not on a phone).
-Future<bool> startLngsVpn(BuildContext context) async {
+/// [share]: on a phone, hand the profile to OpenVPN again (the menu's).
+Future<bool> startLngsVpn(BuildContext context, {bool share = false}) async {
   final vpn = await lngsVpn();
   if (isMobile) {
     // The profile goes to an OpenVPN app once; the person connects there.
+    final store = App.i.store;
+    if (!share && store.prefs['vpnShared'] == true) {
+      toast('Connect "LNGS" in the OpenVPN app, then try again.');
+      return false;
+    }
     final file = await vpn.profileFile();
-    await SharePlus.instance.share(ShareParams(files: [XFile(file)], text: 'Open with OpenVPN and log in with your LNGS account.'));
+    final r = await SharePlus.instance.share(ShareParams(files: [XFile(file)], text: 'Open with OpenVPN and log in with your LNGS account.'));
+    if (r.status == ShareResultStatus.success) {
+      await store.setPref('vpnShared', true);
+    } else {
+      toast('It needs an OpenVPN app (OpenVPN Connect).');
+    }
     return false;
   }
   ({String user, String password})? login;
@@ -105,7 +116,11 @@ Future<void> stopLngsVpn() async {
 /// is at LNGS and does not answer, offers to start the VPN and waits for it.
 /// False: the person cancelled.
 Future<bool> ensureLngsVpn(BuildContext context, Host first) async {
-  if (!needsLngsVpn(first.hostname) || await reachable(first.hostname, port: first.port)) return true;
+  if (!needsLngsVpn(first.hostname)) return true;
+  App.i.busy.value = 'Connecting to ${first.name}…';
+  final up = await reachable(first.hostname, port: first.port);
+  App.i.busy.value = null;
+  if (up) return true;
   if (!context.mounted) return false;
   final go = await showDialog<String>(
     context: context,

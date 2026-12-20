@@ -38,7 +38,7 @@ class _HostEditScreenState extends State<HostEditScreen> {
   final _passphrase = TextEditingController();
   late String? _jump = _h.jump;
   late final List<_ForwardRow> _forwards = _h.forwards.map(_ForwardRow.new).toList();
-  bool _hasPassword = false, _hasKey = false;
+  bool _hasPassword = false, _hasKey = false, _useKey = false;
 
   /// Built into the app: only the login can be changed here.
   late final bool _locked = _h.builtIn;
@@ -115,36 +115,44 @@ class _HostEditScreenState extends State<HostEditScreen> {
               obscureText: true,
               autocorrect: false,
               decoration: InputDecoration(
-                labelText: _hasPassword ? 'Password (saved; type to change)' : 'Password (optional; asked when needed)',
+                labelText: _hasPassword ? 'Password (saved; type to change)' : 'Password (asked when needed)',
                 border: const OutlineInputBorder(),
               ),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _key,
-              maxLines: 4,
-              autocorrect: false,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-              decoration: InputDecoration(
-                labelText: _hasKey ? 'Private key (saved; paste to change)' : 'Private key (optional, OpenSSH/PEM)',
-                border: const OutlineInputBorder(),
-                suffixIcon: IconButton(
-                  tooltip: 'Load from a file',
-                  icon: const Icon(Icons.file_open_outlined),
-                  onPressed: () async {
-                    final f = await FilePicker.pickFiles(dialogTitle: 'Private key');
-                    if (f.isEmpty) return;
-                    _key.text = await f.first.xFile.readAsString();
-                  },
+            // Keys only for who uses one: most log in with a password.
+            if (!_hasKey && !_useKey)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(onPressed: () => setState(() => _useKey = true), child: const Text('Use a key')),
+              ),
+            if (_hasKey || _useKey) ...[
+              const SizedBox(height: 12),
+              TextField(
+                controller: _key,
+                maxLines: 4,
+                autocorrect: false,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                decoration: InputDecoration(
+                  labelText: _hasKey ? 'Private key (saved; paste to change)' : 'Private key (optional, OpenSSH/PEM)',
+                  border: const OutlineInputBorder(),
+                  suffixIcon: IconButton(
+                    tooltip: 'Load from a file',
+                    icon: const Icon(Icons.file_open_outlined),
+                    onPressed: () async {
+                      final f = await FilePicker.pickFiles(dialogTitle: 'Private key');
+                      if (f.isEmpty) return;
+                      _key.text = await f.first.xFile.readAsString();
+                    },
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _passphrase,
-              obscureText: true,
-              decoration: const InputDecoration(labelText: 'Key passphrase (if any)', border: OutlineInputBorder()),
-            ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _passphrase,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Key passphrase (if any)', border: OutlineInputBorder()),
+              ),
+            ],
             if (_hasPassword)
               Align(
                 alignment: Alignment.centerLeft,

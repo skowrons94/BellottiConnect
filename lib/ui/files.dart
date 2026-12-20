@@ -119,7 +119,7 @@ class _FilesScreenState extends State<FilesScreen> {
         bool isDir(SftpName e) => e.attr.isDirectory || linkDirs.contains(e.filename);
         final da = isDir(a), db = isDir(b);
         if (da != db) return da ? -1 : 1;
-        return a.filename.toLowerCase().compareTo(b.filename.toLowerCase());
+        return naturalCompare(a.filename, b.filename); // run999 before run1000
       });
       if (!_noted) {
         _noted = true;
@@ -206,13 +206,17 @@ class _FilesScreenState extends State<FilesScreen> {
     return dir;
   }
 
-  Future<void> _download(SftpName e) async {
+  Future<void> _download(SftpName e, {bool ask = false}) async {
+    // A tap on a phone: said first (a ROOT file can be GBs over the VPN).
+    if (ask && isMobile && !_isDir(e)) {
+      if (!await confirm(context, 'Download', '${e.filename} · ${humanBytes(e.attr.size ?? 0)}', ok: 'Download')) return;
+    }
     final sftp = await _client();
     if (sftp == null) return;
     final dir = await _downloadDir();
     if (dir == null) return;
     App.i.transfers.download(sftp, p.posix.join(_path, e.filename), dir);
-    toast('Downloading ${e.filename} to $dir');
+    toast(isMobile ? 'Downloading ${e.filename}. Share it from Transfers when done.' : 'Downloading ${e.filename} to $dir');
   }
 
   Future<void> _uploadFiles() async {
@@ -435,7 +439,7 @@ class _FilesScreenState extends State<FilesScreen> {
       // While choosing, a press adds or removes; a long press starts it.
       onTap: _chosen.isNotEmpty
           ? () => _toggle(e)
-          : (dir ? () => _list(p.posix.join(_path, e.filename)) : () => _download(e)),
+          : (dir ? () => _list(p.posix.join(_path, e.filename)) : () => _download(e, ask: true)),
       onLongPress: () => _toggle(e),
       trailing: _chosen.isNotEmpty
           ? null

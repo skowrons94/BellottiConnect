@@ -440,7 +440,9 @@ String number(num v) {
 }
 
 /// The run line, e.g. "Run 1016 · 1 h 15 min" or "Idle · next run 1016".
-String runLine(Status s) => s.running
+String runLine(Status s) => s.gaps.containsKey('run')
+    ? 'Run state not read'
+    : s.running
     ? 'Run ${s.run ?? '?'}${s.started != null ? ' · ${span(DateTime.now().difference(s.started!))}' : ''}'
     : 'Idle${s.run != null ? ' · next run ${s.run}' : ''}';
 

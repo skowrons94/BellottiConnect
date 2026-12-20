@@ -49,7 +49,7 @@ class HomeScreen extends StatelessWidget {
           PopupMenuButton<String>(
             onSelected: (v) => _menu(context, v),
             itemBuilder: (_) => [
-              const PopupMenuItem(value: 'vpn-on', child: Text('Start the LNGS VPN')),
+              PopupMenuItem(value: 'vpn-on', child: Text(isMobile ? 'LNGS VPN profile to OpenVPN' : 'Start the LNGS VPN')),
               if (!isMobile) const PopupMenuItem(value: 'vpn-off', child: Text('Stop the LNGS VPN')),
               const PopupMenuItem(value: 'disconnect', child: Text('Disconnect all')),
               const PopupMenuItem(value: 'forget', child: Text('Forget saved passwords (not tokens)')),
@@ -153,7 +153,7 @@ class HomeScreen extends StatelessWidget {
       case final t when t.startsWith('theme:'):
         await app.setThemeMode(ThemeMode.values.byName(t.substring(6)));
       case 'vpn-on':
-        if (context.mounted) await startLngsVpn(context);
+        if (context.mounted) await startLngsVpn(context, share: true);
       case 'vpn-off':
         if (!await stopCopiesFirst(context, action: 'Stop the VPN')) return;
         await stopLngsVpn();
@@ -211,10 +211,15 @@ Future<void> openUrl(String url) async {
   }
 }
 
-/// Start the tunnel and open its page; a second tap on a running one opens
-/// the page again.
+/// Start the tunnel and open its page (the tunnels card and the tray open a
+/// running one again; its button on the card stops it).
+final _starting = <String>{};
+
 Future<void> useForward(BuildContext context, Host h, Forward f) async {
   final app = App.i;
+  // A second tap while it starts: one start, one page.
+  final key = '${h.id}|${f.label}';
+  if (_starting.contains(key)) return;
   final running = app.tunnels.find(h, f);
   if (running != null) {
     if (desktopApps.keys.any((k) => running.url.startsWith('$k:'))) {
@@ -224,8 +229,15 @@ Future<void> useForward(BuildContext context, Host h, Forward f) async {
     }
     return;
   }
-  final t = await withHost(context, h, () => app.tunnels.start(h, f), what: 'Opening ${f.label} on ${h.name}…');
-  if (t == null) return;
+  _starting.add(key);
+  final Tunnel? started;
+  try {
+    started = await withHost(context, h, () => app.tunnels.start(h, f), what: 'Opening ${f.label} on ${h.name}…');
+  } finally {
+    _starting.remove(key);
+  }
+  if (started == null) return;
+  final t = started;
   if (t.note != null) toast(t.note!);
   if (desktopApps.keys.any((k) => t.url.startsWith('$k:'))) {
     await openDesktop(t.url, t.localPort);
@@ -331,10 +343,11 @@ class _TunnelsCard extends StatelessWidget {
                   ],
                 ),
               ),
-            if (isMobile)
+            // iOS suspends the app in the background (Android keeps it, with a notification).
+            if (Platform.isIOS)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Text('Tunnels stop when the app is closed.', style: Theme.of(context).textTheme.bodySmall),
+                child: Text('Tunnels stop when the app is in the background.', style: Theme.of(context).textTheme.bodySmall),
               ),
           ],
         ),
@@ -391,7 +404,6 @@ class HostCard extends StatelessWidget {
                       if (connected) const PopupMenuItem(value: 'disconnect', child: Text('Disconnect')),
                       PopupMenuItem(value: 'edit', child: Text(h.builtIn ? 'Login' : 'Edit')),
                       const PopupMenuItem(value: 'command', child: Text('Copy ssh command')),
-                      const PopupMenuItem(value: 'password', child: Text('Forget password')),
                       if (!app.store.knownHosts.isBuiltIn(h.id))
                         const PopupMenuItem(value: 'hostkey', child: Text('Forget host key')),
                     ],
@@ -485,9 +497,6 @@ class HostCard extends StatelessWidget {
         ].join(' ');
         await Clipboard.setData(ClipboardData(text: cmd));
         toast(cmd);
-      case 'password':
-        await app.store.secrets.setPassword(h.id, null);
-        toast('Password for ${h.name} forgotten.');
       case 'hostkey':
         if (await confirm(
           context,

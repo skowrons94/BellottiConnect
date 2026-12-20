@@ -14,6 +14,7 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'app.dart';
+import 'transfer.dart';
 
 @pragma('vm:entry-point')
 void _serviceStart() => FlutterForegroundTask.setTaskHandler(_Idle());
@@ -28,7 +29,7 @@ class _Idle extends TaskHandler {
   Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {}
 }
 
-bool _on = false;
+bool _on = false, _awake = false;
 Future<void> _chain = Future.value();
 void startKeepAlive() {
   if (!Platform.isAndroid && !Platform.isIOS) return;
@@ -37,7 +38,7 @@ void startKeepAlive() {
       androidNotificationOptions: AndroidNotificationOptions(
         channelId: 'copies',
         channelName: 'Copies',
-        channelDescription: 'Shown while runs are being copied.',
+        channelDescription: 'Shown while copying or connected.',
         onlyAlertOnce: true,
       ),
       iosNotificationOptions: const IOSNotificationOptions(showNotification: false, playSound: false),
@@ -49,7 +50,16 @@ void startKeepAlive() {
     );
   }
   App.i.syncs.changes.listen((_) => _follow());
+  App.i.tunnels.changes.listen((_) => _follow());
+  App.i.transfers.changes.listen((_) => _follow());
 }
+
+/// What must go on while the app is in the background (Android freezes it):
+/// a copy, a download or upload, an open tunnel (its page is in the browser).
+bool get _needed =>
+    App.i.syncs.copying ||
+    App.i.tunnels.all.isNotEmpty ||
+    App.i.transfers.list.any((t) => t.state == TransferState.running);
 
 /// One change at a time, each until the state matches what copies need
 /// now: a copy ending while the permission is asked never leaves the
@@ -57,12 +67,16 @@ void startKeepAlive() {
 void _follow() => _chain = _chain.then((_) => _apply()).catchError((_) {});
 
 Future<void> _apply() async {
-  while (App.i.syncs.copying != _on) {
-    final copying = App.i.syncs.copying;
+  while (_needed != _on || App.i.syncs.copying != _awake) {
+    final copying = _needed;
     _on = copying;
-    try {
-      await WakelockPlus.toggle(enable: copying);
-    } catch (_) {}
+    // The screen stays on only for a copy of runs.
+    if (App.i.syncs.copying != _awake) {
+      _awake = App.i.syncs.copying;
+      try {
+        await WakelockPlus.toggle(enable: _awake);
+      } catch (_) {}
+    }
     if (!Platform.isAndroid) continue;
     try {
       if (copying) {
@@ -73,7 +87,7 @@ Future<void> _apply() async {
           await FlutterForegroundTask.startService(
             serviceId: 4242,
             serviceTypes: [ForegroundServiceTypes.dataSync],
-            notificationTitle: 'Copying runs',
+            notificationTitle: App.i.syncs.copying ? 'Copying runs' : 'Connected',
             notificationText: 'Bellotti Connect',
             callback: _serviceStart,
           );

@@ -50,6 +50,10 @@ Future<T?> _withWebDaq<T>(BuildContext? context, Host host, Forward f, Future<T>
     if (token == null || token.isEmpty) {
       if (quiet || context == null || !context.mounted) return null;
       token = await _askToken(context, host, refused: attempt > 0);
+      if (token == _openWebDaq) {
+        if (context.mounted) await useForward(context, host, f);
+        return null;
+      }
       if (token == null) return null;
       _typed[host.id] = token;
       await secrets.setWebdaqToken(host.id, token);
@@ -60,7 +64,12 @@ Future<T?> _withWebDaq<T>(BuildContext? context, Host host, Forward f, Future<T>
     try {
       if (quiet || context == null) return await read(daq);
       if (!context.mounted) return null;
-      return await withHost(context, host, () => read(daq), what: 'Reading WebDAQ on ${host.name}…', rethrowOther: true);
+      // Connect first: a password typed slowly does not count against the
+      // page's own timeout.
+      return await withHost(context, host, () async {
+        if (webdaqOverride?.call(host, token!) == null) await app.connections.client(host);
+        return read(daq);
+      }, what: 'Reading WebDAQ on ${host.name}…', rethrowOther: true);
     } on WebDaqError catch (e) {
       if (e.badToken) {
         // Only this token: one typed meanwhile in another screen stays.
@@ -109,15 +118,20 @@ Future<String?> _askToken(BuildContext context, Host host, {required bool refuse
         ],
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+        TextButton(onPressed: () => Navigator.pop(c, null), child: const Text('Cancel')),
+        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Open WebDAQ')),
         FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Save')),
       ],
     ),
   );
   final t = ctrl.text.trim();
   ctrl.dispose();
+  if (ok == false) return _openWebDaq;
   return ok == true && t.isNotEmpty ? t : null;
 }
+
+/// The token dialog's "Open WebDAQ" (where tokens are made).
+const _openWebDaq = '\u0000open';
 
 Future<void> forgetWebdaqToken(Host host) async {
   _typed.remove(host.id);
@@ -773,18 +787,19 @@ class _OverviewScreenState extends State<OverviewScreen> {
     if (_reading) return;
     _reading = true;
     try {
+      // DAQs without a token are not asked for one here: a row's own Read asks.
       for (final h in _hosts) {
-        await _one(h);
+        await _one(h, ask: _typed[h.id] != null || await App.i.store.secrets.webdaqToken(h.id) != null);
       }
     } finally {
       _reading = false;
     }
   }
 
-  Future<void> _one(Host h) async {
+  Future<void> _one(Host h, {bool ask = true}) async {
     if (!mounted) return;
     setState(() => _loading.add(h.id));
-    final s = await withWebDaq(context, h, (d) => d.status());
+    final s = await withWebDaq(ask ? context : null, h, (d) => d.status(), quiet: !ask);
     if (!mounted) return;
     setState(() {
       _loading.remove(h.id);

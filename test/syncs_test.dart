@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:bellotti_connect/sync.dart';
 import 'package:bellotti_connect/syncs.dart';
+import 'package:bellotti_connect/webdaq.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -166,5 +167,16 @@ void main() {
     expect(none.makeDir, isFalse); // no empty run folder made for it
     expect(SyncSource.fromJson(SyncSource(path: '/x', kind: 'runs', files: 'root').toJson()).files, 'root');
     d.deleteSync(recursive: true);
+  });
+
+  test('runs chosen in the file browser: only those, kept as runs', () {
+    final s = SyncSource.fromJson(SyncSource(path: '/d/data', kind: 'runs', only: ['run7', 'run8']).toJson());
+    expect((s.kind, s.only), ('runs', ['run7', 'run8']));
+    expect(SyncSource.fromJson(SyncSource(path: '/d', kind: 'runs').toJson()).only, isEmpty);
+  });
+
+  test('a Windows WebDAQ folder as SFTP names it', () {
+    expect(sftpPath(r'D:\WebDAQ\experiments\27Al'), '/D:/WebDAQ/experiments/27Al');
+    expect(sftpPath('/home/luna/NUCLEAR/DAQ'), '/home/luna/NUCLEAR/DAQ');
   });
 }
