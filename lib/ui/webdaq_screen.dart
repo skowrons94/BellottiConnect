@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app.dart';
 import '../model.dart';
 import '../store.dart';
+import '../updates.dart';
 import '../webdaq.dart';
 import 'home.dart';
 import 'tones.dart';
@@ -221,6 +222,31 @@ class _StatusViewState extends State<StatusView> with AutomaticKeepAliveClientMi
       _loading = false;
       if (s != null) _s = s;
     });
+    if (s != null && _version == null) _checkVersion();
+  }
+
+  /// This WebDAQ's version, and a newer release when there is one.
+  String? _version;
+  Release? _newer;
+  Future<void> _checkVersion() async {
+    _version = '';
+    final v = await withWebDaq(null, widget.host, (d) => d.version(), quiet: true) ?? '';
+    final r = await App.i.releases.latest(webdaqReleases);
+    if (!mounted) return;
+    setState(() {
+      _version = v;
+      _newer = r != null && isNewer(r.version, v) ? r : null;
+    });
+  }
+
+  /// Opens the WebDAQ page where it updates itself (an administrator's).
+  Future<void> _updatePage() async {
+    final f = webdaqForward(widget.host);
+    if (f == null) return;
+    final t = App.i.tunnels.find(widget.host, f) ??
+        await withHost(context, widget.host, () => App.i.tunnels.start(widget.host, f), what: 'Opening WebDAQ…');
+    if (t == null || t.url.isEmpty) return;
+    await openUrl('${t.url.endsWith('/') ? t.url : '${t.url}/'}settings?view=installation');
   }
 
   @override
@@ -234,7 +260,18 @@ class _StatusViewState extends State<StatusView> with AutomaticKeepAliveClientMi
             : FilledButton.tonal(onPressed: _load, child: const Text('Read')),
       );
     }
-    return RefreshIndicator(onRefresh: _load, child: StatusList(status: s, host: widget.host));
+    final newer = _newer;
+    final list = RefreshIndicator(onRefresh: _load, child: StatusList(status: s, host: widget.host));
+    if (newer == null) return list;
+    return Column(
+      children: [
+        MaterialBanner(
+          content: Text('WebDAQ ${newer.version} is out (this one: $_version).'),
+          actions: [TextButton(onPressed: _updatePage, child: const Text('Update page'))],
+        ),
+        Expanded(child: list),
+      ],
+    );
   }
 }
 

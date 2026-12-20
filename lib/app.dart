@@ -12,6 +12,7 @@ import 'ssh.dart';
 import 'store.dart';
 import 'sync.dart';
 import 'syncs.dart';
+import 'updates.dart';
 import 'ui/vpn_ui.dart';
 import 'transfer.dart';
 import 'webdaq.dart';
@@ -107,6 +108,10 @@ class App {
   final transfers = Transfers();
   late final Syncs syncs;
   late final ExperimentBook experiments;
+  late final releases = ReleaseCache(
+    () => store.prefs['releases'] is Map ? Map<String, dynamic>.from(store.prefs['releases'] as Map) : <String, dynamic>{},
+    (m) => store.setPref('releases', m),
+  );
 
   /// The last status read from each WebDAQ (by host id), for the home
   /// screen, the tray, the widget and the syncs.

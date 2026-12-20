@@ -91,6 +91,12 @@ class WebDaq {
     return r.body;
   }
 
+  /// The version it runs (a page any visitor may read).
+  Future<String> version() async {
+    final c = await get('/api/server-control');
+    return c is Map ? '${c['version'] ?? ''}' : '';
+  }
+
   /// Where this WebDAQ keeps its runs (raw data, one folder per run) and its
   /// ROOT files ("" when they are in the run folders).
   Future<({String data, String root})> folders() async {

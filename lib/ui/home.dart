@@ -12,6 +12,7 @@ import '../app.dart';
 import '../model.dart';
 import '../ssh.dart';
 import '../store.dart';
+import '../updates.dart';
 import '../webdaq.dart';
 import 'files.dart';
 import 'experiments_screen.dart';
@@ -82,6 +83,7 @@ class HomeScreen extends StatelessWidget {
           final tunnels = app.tunnels.all;
           return Column(
             children: [
+              const _AppUpdate(),
               ValueListenableBuilder<String?>(
                 valueListenable: app.busy,
                 builder: (_, busy, _) => busy == null
@@ -582,4 +584,42 @@ class _HostIcon extends StatelessWidget {
       ],
     ),
   );
+}
+
+/// A newer version of this app, once a day: its file for this system
+/// (the browser downloads it; installing is the person's).
+class _AppUpdate extends StatefulWidget {
+  const _AppUpdate();
+  @override
+  State<_AppUpdate> createState() => _AppUpdateState();
+}
+
+class _AppUpdateState extends State<_AppUpdate> {
+  static Release? _newer;
+  static bool _asked = false, _dismissed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!_asked) {
+      _asked = true;
+      App.i.releases.latest(appReleases).then((r) {
+        if (r != null && isNewer(r.version, appVersion) && mounted) setState(() => _newer = r);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = _newer;
+    if (r == null || _dismissed) return const SizedBox.shrink();
+    final file = r.assets[assetFor(Platform.operatingSystem)];
+    return MaterialBanner(
+      content: Text('Bellotti Connect ${r.version} is out.'),
+      actions: [
+        TextButton(onPressed: () => setState(() => _dismissed = true), child: const Text('Later')),
+        TextButton(onPressed: () => openUrl(file ?? r.page), child: Text(file == null ? 'Open' : 'Download')),
+      ],
+    );
+  }
 }
