@@ -88,7 +88,7 @@ class ReleaseCache {
   Future<Release?> latest(String url, {bool force = false}) async {
     final all = Map<String, dynamic>.from(load());
     final c = all[url];
-    if (!force && c is Map) {
+    if (!force && c is Map && c['version'] != null) {
       final at = DateTime.tryParse('${c['at']}');
       if (at != null && DateTime.now().difference(at).inHours < 24) {
         return Release('${c['version']}', '${c['page'] ?? ''}', Map<String, String>.from(c['assets'] as Map? ?? const {}));

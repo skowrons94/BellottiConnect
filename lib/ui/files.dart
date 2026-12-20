@@ -169,7 +169,8 @@ class _FilesScreenState extends State<FilesScreen> {
   Future<void> _syncChosen() async {
     final chosen = [for (final e in _entries) if (_chosen.contains(e.filename)) e];
     // Run folders stay runs: the run being taken and the newest are held back.
-    final runs = [for (final e in chosen) if (_isDir(e) && runNumber(e.filename) != null) e.filename];
+    // A linked folder stays a folder source (runs leave links out).
+    final runs = [for (final e in chosen) if (e.attr.isDirectory && runNumber(e.filename) != null) e.filename];
     final sources = [
       if (runs.isNotEmpty) SyncSource(path: _path, kind: 'runs', into: p.posix.basename(_path), only: runs),
       for (final e in chosen)

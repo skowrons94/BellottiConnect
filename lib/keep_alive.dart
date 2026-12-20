@@ -76,6 +76,11 @@ Future<void> _apply() async {
       try {
         await WakelockPlus.toggle(enable: _awake);
       } catch (_) {}
+      try {
+        if (Platform.isAndroid && await FlutterForegroundTask.isRunningService) {
+          await FlutterForegroundTask.updateService(notificationTitle: _awake ? 'Copying runs' : 'Connected');
+        }
+      } catch (_) {}
     }
     if (!Platform.isAndroid) continue;
     try {

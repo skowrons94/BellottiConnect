@@ -180,4 +180,12 @@ void main() {
     expect(sftpPath(r'D:\WebDAQ\experiments\27Al'), '/D:/WebDAQ/experiments/27Al');
     expect(sftpPath('/home/luna/NUCLEAR/DAQ'), '/home/luna/NUCLEAR/DAQ');
   });
+
+  test('a run chosen in the file browser is not "newest" when newer runs are left out', () {
+    final only = SyncSource(path: '/data/exp/data', kind: 'runs', only: ['run100']);
+    final set = [SourceUnits(only, [unit('run100', RunSync.missing, mtime: 1000)], others: [(run: 200, mtime: 5000)])];
+    expect(syncs().holdReason(pr, set, set.first.units.single), isNull);
+    final alone = [SourceUnits(only, [unit('run100', RunSync.missing, mtime: 1000)])];
+    expect(syncs().holdReason(pr, alone, alone.first.units.single), startsWith('Newest'));
+  });
 }

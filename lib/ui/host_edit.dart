@@ -171,6 +171,8 @@ class _HostEditScreenState extends State<HostEditScreen> {
                   onPressed: () async {
                     await App.i.store.secrets.setPrivateKey(_h.id, null);
                     await App.i.store.secrets.setPassphrase(_h.id, null);
+                    _key.clear(); // or Save would store it again
+                    _passphrase.clear();
                     setState(() => _hasKey = false);
                   },
                   child: const Text('Remove the saved key'),

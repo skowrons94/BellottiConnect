@@ -130,9 +130,13 @@ class SyncPair {
 
 /// One source of a sync and what each of its units needs.
 class SourceUnits {
-  SourceUnits(this.source, this.units, {this.error});
+  SourceUnits(this.source, this.units, {this.error, this.others = const []});
   final SyncSource source;
   final List<RunInfo> units;
+
+  /// The folder's other entries (left out by [SyncSource.only]): their run
+  /// numbers and times still decide which run is the newest.
+  final List<({int? run, int? mtime})> others;
 
   /// Why it could not be read (a folder not there), or null.
   final String? error;
@@ -424,15 +428,15 @@ class Syncs {
       try {
         final List<String> names;
         final String base;
+        var others = const <({int? run, int? mtime})>[];
         if (s.isFile) {
           base = p.posix.dirname(s.path);
           names = [p.posix.basename(s.path)];
         } else {
           base = s.path;
-          names = [
-            for (final i in await units(src, s.path, files: s.kind != 'runs'))
-              if (s.only.isEmpty || s.only.contains(i.name)) i.name,
-          ];
+          final all = await units(src, s.path, files: s.kind != 'runs');
+          names = [for (final i in all) if (s.only.isEmpty || s.only.contains(i.name)) i.name];
+          others = [for (final i in all) if (s.only.isNotEmpty && !s.only.contains(i.name)) (run: runNumber(i.name), mtime: i.mtime)];
         }
         final list = <RunInfo>[];
         for (final n in names) {
@@ -440,7 +444,7 @@ class Syncs {
           if (s.keep == null || u.files.isNotEmpty) list.add(u);
           onRun?.call(++done, 0);
         }
-        out.add(SourceUnits(s, list));
+        out.add(SourceUnits(s, list, others: others));
       } catch (e) {
         out.add(SourceUnits(s, const [], error: e is SftpStatusError ? '${s.path}: ${e.message}' : '$e'));
       }
@@ -637,8 +641,10 @@ class Syncs {
     if (changed != null && now - changed < quiet.inSeconds) return 'Changed in the last ${quiet.inMinutes} min';
     if (newest && !t.known && n != null) {
       final top = [
-        for (final g in found)
+        for (final g in found) ...[
           for (final x in g.units) ?runNumber(x.name),
+          for (final o in g.others) ?o.run,
+        ],
       ].fold<int?>(null, (a, b) => a == null || b > a ? b : a);
       if (n == top) return 'Newest, may be running';
     }
@@ -646,8 +652,10 @@ class Syncs {
       // Run numbers can be set back: the run changed last may be the one
       // being taken, whatever its number.
       final last = [
-        for (final g in found)
+        for (final g in found) ...[
           for (final x in g.units) ?x.newest,
+          for (final o in g.others) ?o.mtime,
+        ],
       ].fold<int?>(null, (a, b) => a == null || b > a ? b : a);
       if (changed == last) return 'Changed last, may be running';
     }

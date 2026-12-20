@@ -74,7 +74,7 @@ Future<bool> startLngsVpn(BuildContext context, {bool share = false}) async {
     final r = await SharePlus.instance.share(ShareParams(files: [XFile(file)], text: 'Open with OpenVPN and log in with your LNGS account.'));
     if (r.status == ShareResultStatus.success) {
       await store.setPref('vpnShared', true);
-    } else {
+    } else if (r.status == ShareResultStatus.unavailable) {
       toast('It needs an OpenVPN app (OpenVPN Connect).');
     }
     return false;
