@@ -171,7 +171,8 @@ void main() {
 
   test('runs chosen in the file browser: only those, kept as runs', () {
     final s = SyncSource.fromJson(SyncSource(path: '/d/data', kind: 'runs', only: ['run7', 'run8']).toJson());
-    expect((s.kind, s.only), ('runs', ['run7', 'run8']));
+    expect(s.kind, 'runs');
+    expect(s.only, ['run7', 'run8']);
     expect(SyncSource.fromJson(SyncSource(path: '/d', kind: 'runs').toJson()).only, isEmpty);
   });
 
