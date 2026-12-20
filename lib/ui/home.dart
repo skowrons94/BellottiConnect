@@ -410,8 +410,7 @@ class HostCard extends StatelessWidget {
                     if (h.shell) ...[
                       PopupMenuItem(value: 'edit', child: Text(h.builtIn ? 'Login' : 'Edit')),
                       const PopupMenuItem(value: 'command', child: Text('Copy ssh command')),
-                      if (!app.store.knownHosts.isBuiltIn(h.id))
-                        const PopupMenuItem(value: 'hostkey', child: Text('Forget host key')),
+                      const PopupMenuItem(value: 'hostkey', child: Text('Forget host key')),
                     ],
                     if (!h.builtIn) ...[
                       if (!h.shell) const PopupMenuItem(value: 'edit', child: Text('Edit')),
@@ -500,7 +499,8 @@ class HostCard extends StatelessWidget {
         if (await confirm(
           context,
           'Forget host key',
-          'Only do this when ${h.name} was reinstalled. Its new key will be asked on the next connection.',
+          'Only when ${h.name} was reinstalled. On the next connection compare its new fingerprint '
+          'with its admin before accepting.',
           ok: 'Forget',
         )) {
           await app.store.knownHosts.forget(h.id);

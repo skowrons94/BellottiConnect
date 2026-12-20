@@ -1,8 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:bellotti_connect/defaults.dart';
 import 'package:bellotti_connect/model.dart';
 import 'package:bellotti_connect/ssh.dart';
+import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Host h(String id, {String user = '', bool builtIn = true, String? jump, String host = 'x'}) =>
@@ -62,5 +64,18 @@ void main() {
       expect(known.isBuiltIn(id), isTrue, reason: id);
     }
     expect(known.isBuiltIn('lngs-linux'), isFalse);
+  });
+
+  test('a built-in host key can be set aside (reinstalled computer); its new one is then asked', () async {
+    final keys = File('assets/known_hosts').readAsStringSync();
+    final line = keys.split('\n').firstWhere((l) => l.startsWith('lunaserver '));
+    final blob = base64Decode(line.split(' ')[2]);
+    final known = KnownHosts(File('${Directory.systemTemp.createTempSync('bc').path}/kh'), builtIn: keys);
+    expect((await known.load()).verify('lunaserver', blob), SSHKnownHostStatus.known);
+    await known.forget('lunaserver');
+    expect((await known.load()).verify('lunaserver', blob), SSHKnownHostStatus.unknown);
+    expect((await known.load()).verify('bellotti-data', base64Decode(keys.split('\n').first.split(' ')[2])), SSHKnownHostStatus.known);
+    await known.add('lunaserver', blob);
+    expect((await known.load()).verify('lunaserver', blob), SSHKnownHostStatus.known);
   });
 }

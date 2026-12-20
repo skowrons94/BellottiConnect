@@ -48,12 +48,20 @@ class KnownHosts {
   KnownHosts(this.file, {this.builtIn = ''});
   final File file;
 
-  /// Keys shipped with the app (the Bellotti hosts); they cannot be forgotten.
+  /// Keys shipped with the app (the Bellotti hosts).
   final String builtIn;
+
+  /// Built-in keys set aside on this device (a reinstalled computer): its
+  /// new key is then asked for, as for any new computer.
+  File get _dropped => File('${file.path}.dropped');
+  Future<Set<String>> _droppedAliases() async =>
+      await _dropped.exists() ? (await _dropped.readAsLines()).map((l) => l.trim()).where((l) => l.isNotEmpty).toSet() : <String>{};
 
   Future<SSHKnownHosts> load() async {
     final own = await file.exists() ? await file.readAsString() : '';
-    return SSHKnownHosts.parse('$builtIn\n$own');
+    final dropped = await _droppedAliases();
+    final shipped = builtIn.split('\n').where((l) => !l.trim().split(RegExp(r'\s+')).first.split(',').any(dropped.contains));
+    return SSHKnownHosts.parse('${shipped.join('\n')}\n$own');
   }
 
   bool isBuiltIn(String alias) =>
@@ -64,11 +72,16 @@ class KnownHosts {
     await file.writeAsString('${SSHKnownHosts.line(alias, key)}\n', mode: FileMode.append);
   }
 
-  /// Forget the keys of one host (after it was reinstalled).
+  /// Forget the keys of one host (after it was reinstalled), the shipped one too.
   Future<void> forget(String alias) async {
-    if (!await file.exists()) return;
-    final lines = (await file.readAsLines()).where((l) => l.split(' ').first != alias);
-    await file.writeAsString(lines.isEmpty ? '' : '${lines.join('\n')}\n');
+    if (await file.exists()) {
+      final lines = (await file.readAsLines()).where((l) => l.split(' ').first != alias);
+      await file.writeAsString(lines.isEmpty ? '' : '${lines.join('\n')}\n');
+    }
+    if (isBuiltIn(alias) && !(await _droppedAliases()).contains(alias)) {
+      await file.parent.create(recursive: true);
+      await _dropped.writeAsString('$alias\n', mode: FileMode.append);
+    }
   }
 }
 
@@ -210,7 +223,8 @@ class Connections {
           case SSHKnownHostStatus.revoked:
             hostKeyProblem =
                 '${h.name}: its host key has CHANGED. This happens after a reinstall, or if someone '
-                'is intercepting the connection. Do not log in; ask the network admin.';
+                'is intercepting the connection. Do not log in; ask its admin. Only if it was reinstalled: '
+                '"Forget host key" in its menu.';
             return false;
           case SSHKnownHostStatus.unknown:
             final fp = utf8.decode(fingerprint, allowMalformed: true);
