@@ -12,6 +12,7 @@ import 'ssh.dart';
 import 'store.dart';
 import 'sync.dart';
 import 'syncs.dart';
+import 'ui/vpn_ui.dart';
 import 'transfer.dart';
 import 'webdaq.dart';
 
@@ -290,6 +291,10 @@ Future<T?> withHost<T>(
     if (name == null || name.trim().isEmpty) return null;
     h.username = name.trim();
     await store.upsert(h);
+  }
+  // At LNGS: the VPN first, when the network does not answer.
+  if (!App.i.connections.isConnected(chain.first.id)) {
+    if (!context.mounted || !await ensureLngsVpn(context, chain.first)) return null;
   }
   App.i.busy.value = what ?? 'Connecting to ${host.name}…';
   try {

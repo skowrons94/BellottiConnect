@@ -18,6 +18,7 @@ import 'experiments_screen.dart';
 import 'host_edit.dart';
 import 'sync_screen.dart';
 import 'terminal.dart';
+import 'vpn_ui.dart';
 import 'webdaq_screen.dart';
 
 class HomeScreen extends StatelessWidget {
@@ -53,6 +54,8 @@ class HomeScreen extends StatelessWidget {
           PopupMenuButton<String>(
             onSelected: (v) => _menu(context, v),
             itemBuilder: (_) => [
+              const PopupMenuItem(value: 'vpn-on', child: Text('Start the LNGS VPN')),
+              if (!isMobile) const PopupMenuItem(value: 'vpn-off', child: Text('Stop the LNGS VPN')),
               const PopupMenuItem(value: 'disconnect', child: Text('Disconnect all')),
               const PopupMenuItem(value: 'forget', child: Text('Forget saved passwords (not tokens)')),
               if (Platform.isAndroid)
@@ -153,6 +156,11 @@ class HomeScreen extends StatelessWidget {
         }
       case final t when t.startsWith('theme:'):
         await app.setThemeMode(ThemeMode.values.byName(t.substring(6)));
+      case 'vpn-on':
+        if (context.mounted) await startLngsVpn(context);
+      case 'vpn-off':
+        if (!await stopCopiesFirst(context, action: 'Stop the VPN')) return;
+        await stopLngsVpn();
       case 'disconnect':
         if (!await stopCopiesFirst(context, action: 'Disconnect')) return;
         await app.tunnels.stopAll();

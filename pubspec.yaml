@@ -73,6 +73,7 @@ flutter:
     - assets/known_hosts
     - assets/icon/tray.png
     - assets/icon/tray_template.png
+    - assets/vpn/lngs.ovpn
 
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in
