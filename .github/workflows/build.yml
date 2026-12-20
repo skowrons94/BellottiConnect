@@ -33,7 +33,19 @@ jobs:
         with: { distribution: temurin, java-version: '17' }
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', channel: stable, cache: true }
+      # The release key, when the repository has it (Settings, Secrets):
+      # BC_KEYSTORE_B64 (base64 of the .jks), BC_KEYSTORE_PASSWORD, BC_KEY_ALIAS, BC_KEY_PASSWORD.
+      - name: Release key
+        env: { KS: '${{ secrets.BC_KEYSTORE_B64 }}' }
+        if: env.KS != ''
+        run: |
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "BC_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
       - run: flutter build apk --release
+        env:
+          BC_KEYSTORE_PASSWORD: ${{ secrets.BC_KEYSTORE_PASSWORD }}
+          BC_KEY_ALIAS: ${{ secrets.BC_KEY_ALIAS }}
+          BC_KEY_PASSWORD: ${{ secrets.BC_KEY_PASSWORD }}
       - run: mv build/app/outputs/flutter-apk/app-release.apk BellottiConnect-android.apk
       - uses: actions/upload-artifact@v4
         with: { name: android, path: BellottiConnect-android.apk }

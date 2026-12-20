@@ -6,12 +6,27 @@ plugins {
 
 android {
     namespace = "io.github.skowrons94.bellotti_connect"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 37 // flutter_local_notifications needs it (flutter.compileSdkVersion is 36)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true // flutter_local_notifications
+    }
+
+    // One key for every release, so a new version installs over the old one
+    // (and keeps its saved logins). From CI secrets; without them, debug.
+    val keystore = System.getenv("BC_KEYSTORE")
+    signingConfigs {
+        if (keystore != null) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("BC_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("BC_KEY_ALIAS")
+                keyPassword = System.getenv("BC_KEY_PASSWORD")
+            }
+        }
     }
 
     defaultConfig {
@@ -31,9 +46,7 @@ android {
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (keystore != null) "release" else "debug")
         }
     }
 }
@@ -46,4 +59,8 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }

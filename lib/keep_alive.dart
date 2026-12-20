@@ -52,12 +52,15 @@ void startKeepAlive() {
   App.i.syncs.changes.listen((_) => _follow());
   App.i.tunnels.changes.listen((_) => _follow());
   App.i.transfers.changes.listen((_) => _follow());
+  App.i.changes.listen((_) => _follow()); // connections, the alarm watch
 }
 
 /// What must go on while the app is in the background (Android freezes it):
-/// a copy, a download or upload, an open tunnel (its page is in the browser).
+/// a copy, a download or upload, an open tunnel (its page is in the browser),
+/// the alarm watch with a DAQ connected.
 bool get _needed =>
     App.i.syncs.copying ||
+    (App.i.alarms.on && App.i.store.hosts.any((h) => App.i.connections.isConnected(h.id))) ||
     App.i.tunnels.all.isNotEmpty ||
     App.i.transfers.list.any((t) => t.state == TransferState.running);
 

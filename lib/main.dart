@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'app.dart';
 import 'desktop.dart';
 import 'keep_alive.dart';
+import 'notify.dart';
 import 'shortcuts.dart';
 import 'ui/home.dart';
 import 'ui/webdaq_screen.dart';
@@ -13,6 +14,7 @@ Future<void> main() async {
   runApp(const BellottiConnect());
   await Desktop.i.start();
   await startMobileShortcuts();
+  await initNotifications();
   startDaqWatch();
   startKeepAlive();
 }

@@ -5,7 +5,9 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'alarm_watch.dart';
 import 'model.dart';
+import 'notify.dart';
 import 'ssh.dart';
 import 'store.dart';
 import 'syncs.dart';
@@ -90,6 +92,17 @@ class App {
   final _daqChanges = StreamController<void>.broadcast();
   void noteStatus(String hostId, Status s) {
     daq[hostId] = s;
+    alarms.update(hostId, store.byId[hostId]?.name ?? hostId, s);
+    _daqChanges.add(null);
+  }
+
+  /// Alarm notifications (saved choice).
+  late final alarms = AlarmWatch(showNotification)..on = store.prefs['alarmWatch'] == true;
+  Future<void> setAlarmWatch(bool on) async {
+    alarms
+      ..on = on
+      ..reset();
+    await store.setPref('alarmWatch', on);
     _daqChanges.add(null);
   }
 

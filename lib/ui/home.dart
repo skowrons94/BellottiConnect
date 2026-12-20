@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 import '../app.dart';
 import '../model.dart';
+import '../notify.dart';
 import '../ssh.dart';
 import '../store.dart';
 import '../webdaq.dart';
@@ -50,6 +51,7 @@ class HomeScreen extends StatelessWidget {
             itemBuilder: (_) => [
               if (!isMobile) const PopupMenuItem(value: 'vpn-on', child: Text('Start the LNGS VPN')),
               if (!isMobile) const PopupMenuItem(value: 'vpn-off', child: Text('Stop the LNGS VPN')),
+              CheckedPopupMenuItem(value: 'alarms', checked: app.alarms.on, child: const Text('Alarm notifications')),
               const PopupMenuItem(value: 'disconnect', child: Text('Disconnect all')),
               const PopupMenuItem(value: 'forget', child: Text('Forget saved passwords (not tokens)')),
               if (Platform.isAndroid)
@@ -150,6 +152,14 @@ class HomeScreen extends StatelessWidget {
         }
       case final t when t.startsWith('theme:'):
         await app.setThemeMode(ThemeMode.values.byName(t.substring(6)));
+      case 'alarms':
+        final on = !app.alarms.on;
+        if (on && !await allowNotifications()) {
+          toast('Notifications are not allowed for this app.', error: true);
+          return;
+        }
+        await app.setAlarmWatch(on);
+        toast(on ? 'Alarms of the connected DAQs are notified (read every minute).' : 'Alarm notifications off.');
       case 'vpn-on':
         if (context.mounted) await startLngsVpn(context);
       case 'vpn-off':

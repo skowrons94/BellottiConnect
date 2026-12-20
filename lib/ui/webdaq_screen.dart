@@ -228,8 +228,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
 }
 
 /// Every minute the WebDAQs already connected are read again, without
-/// asking anything: the home screen, the tray and the widget show the
-/// result. A WebDAQ read in the last minute (a Status tab open) is skipped.
+/// asking anything: the home screen, the tray, the widget and the alarm
+/// notifications use the result.
 Timer? _watch;
 void startDaqWatch() {
   _watch?.cancel();
@@ -239,10 +239,13 @@ void startDaqWatch() {
     busy = true;
     try {
       for (final h in App.i.store.hosts) {
+        if (webdaqForward(h) == null) continue;
         final last = App.i.daq[h.id]?.at;
-        if (last != null && DateTime.now().difference(last).inSeconds < 50) continue;
-        if (webdaqForward(h) != null && App.i.connections.isConnected(h.id)) {
+        if (App.i.connections.isConnected(h.id)) {
+          if (last != null && DateTime.now().difference(last).inSeconds < 50) continue;
           await withWebDaq(null, h, (d) => d.status());
+        } else {
+          App.i.alarms.lost(h.id, h.name);
         }
       }
     } finally {

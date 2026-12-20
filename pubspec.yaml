@@ -49,6 +49,7 @@ dependencies:
   flutter_foreground_task: ^11.0.3
   wakelock_plus: ^1.8.2
   crypto: ^3.0.8
+  flutter_local_notifications: ^23.2.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
