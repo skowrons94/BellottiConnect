@@ -174,6 +174,18 @@ class AppStore {
     return id;
   }
 
+  /// The folder the file browser was in last on [hostId], or null.
+  String? lastPath(String hostId) => (prefs['lastPath'] as Map?)?[hostId] as String?;
+  Future<void> setLastPath(String hostId, String path) =>
+      setPref('lastPath', {...?(prefs['lastPath'] as Map?)?.cast<String, dynamic>(), hostId: path});
+
+  /// Folders saved with the star in the file browser, by host (buttons on its card).
+  List<String> places(String hostId) => [for (final x in ((prefs['places'] as Map?)?[hostId] as List? ?? const [])) '$x'];
+  Future<void> setPlaces(String hostId, List<String> paths) async {
+    await setPref('places', {...?(prefs['places'] as Map?)?.cast<String, dynamic>(), hostId: paths});
+    _changes.add(null);
+  }
+
   /// Where downloads go when the platform has no folder picker worth using.
   static Future<Directory> mobileDownloads() async {
     Directory base;

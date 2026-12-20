@@ -82,7 +82,8 @@ class _FilesScreenState extends State<FilesScreen> {
     }
     try {
       _home = await sftp.absolute('.');
-      var start = (widget.path ?? widget.host.startPath).trim();
+      // Where this person was last, unless a folder button was pressed.
+      var start = (widget.path ?? App.i.store.lastPath(widget.host.id) ?? widget.host.startPath).trim();
       if (start.startsWith('~')) start = start.substring(1).replaceFirst(RegExp('^/'), '');
       final want = start.isEmpty ? _home : (start.startsWith('/') ? start : p.posix.join(_home, start));
       try {
@@ -127,6 +128,7 @@ class _FilesScreenState extends State<FilesScreen> {
       if (!mounted) return;
       setState(() {
         if (path != _path) _chosen.clear();
+        App.i.store.setLastPath(widget.host.id, path);
         _linkDirs = linkDirs;
         _path = path;
         _entries = all;
@@ -281,6 +283,15 @@ class _FilesScreenState extends State<FilesScreen> {
 
   bool get _daq => App.i.syncs.isDaq(widget.host.id);
 
+  bool get _saved => App.i.store.places(widget.host.id).contains(_path);
+  Future<void> _toggleSaved() async {
+    final store = App.i.store;
+    final list = store.places(widget.host.id);
+    _saved ? list.remove(_path) : list.add(_path);
+    await store.setPlaces(widget.host.id, list);
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final visible = _showHidden ? _entries : _entries.where((e) => !e.filename.startsWith('.')).toList();
@@ -308,6 +319,11 @@ class _FilesScreenState extends State<FilesScreen> {
           : AppBar(
               title: Text(widget.host.name),
               actions: [
+                IconButton(
+                  tooltip: _saved ? 'Remove from the card' : 'Save on the card',
+                  icon: Icon(_saved ? Icons.star : Icons.star_border),
+                  onPressed: _path.isEmpty ? null : _toggleSaved,
+                ),
                 // A DAQ's files are not changed from here: no upload, no new folder.
                 if (!_daq)
                   IconButton(tooltip: 'Upload files', icon: const Icon(Icons.upload_file), onPressed: _uploadFiles),

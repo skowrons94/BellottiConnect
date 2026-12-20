@@ -15,7 +15,6 @@ import '../store.dart';
 import '../updates.dart';
 import '../webdaq.dart';
 import 'files.dart';
-import 'experiments_screen.dart';
 import 'host_edit.dart';
 import 'sync_screen.dart';
 import 'terminal.dart';
@@ -37,11 +36,6 @@ class HomeScreen extends StatelessWidget {
       appBar: AppBar(
         title: const Text('Bellotti Connect'),
         actions: [
-          IconButton(
-            tooltip: 'Experiments',
-            icon: const Icon(Icons.science_outlined),
-            onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const ExperimentsScreen())),
-          ),
           IconButton(
             tooltip: 'Sync runs',
             icon: const Icon(Icons.sync),
@@ -444,6 +438,15 @@ class HostCard extends StatelessWidget {
                       MaterialPageRoute<void>(
                         builder: (_) => FilesScreen(host: h, path: f.path),
                       ),
+                    ),
+                  ),
+                for (final path in app.store.places(h.id))
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.star_outline, size: 18),
+                    label: Text(p.posix.basename(path).isEmpty ? path : p.posix.basename(path)),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(builder: (_) => FilesScreen(host: h, path: path)),
                     ),
                   ),
                 for (final f in h.forwards) _ForwardButton(host: h, forward: f, tunnel: app.tunnels.find(h, f)),

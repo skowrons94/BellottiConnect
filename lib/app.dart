@@ -3,14 +3,11 @@ library;
 
 import 'dart:async';
 
-import 'package:dartssh2/dartssh2.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'experiment_book.dart';
 import 'model.dart';
 import 'ssh.dart';
 import 'store.dart';
-import 'sync.dart';
 import 'syncs.dart';
 import 'updates.dart';
 import 'ui/vpn_ui.dart';
@@ -79,27 +76,6 @@ class App {
         return a == b || (x != null && y != null && x.hostname.toLowerCase() == y.hostname.toLowerCase() && x.port == y.port);
       },
     )..start();
-    experiments = ExperimentBook(
-      load: () => store.prefs['experiments'] is Map ? Map<String, dynamic>.from(store.prefs['experiments'] as Map) : null,
-      save: (j) => store.setPref('experiments', j),
-      side: (id) async {
-        final h = store.byId[id];
-        if (h == null) throw StateError('"$id" is no longer in the list.');
-        SSHClient? sh;
-        try {
-          sh = await connections.client(h);
-        } catch (_) {}
-        return SftpSide(await connections.sftp(h), shell: sh);
-      },
-      isDaq: syncs.isDaq,
-      startPath: (id) => store.byId[id]?.startPath ?? '',
-    )..start();
-    // A DAQ connected for the first time: its experiments are looked for.
-    connections.changes.listen((_) {
-      for (final h in store.hosts) {
-        if (h.shell && connections.isConnected(h.id)) experiments.connected(h.id);
-      }
-    });
   }
   static late App i;
   final AppStore store;
@@ -107,7 +83,6 @@ class App {
   late final Tunnels tunnels;
   final transfers = Transfers();
   late final Syncs syncs;
-  late final ExperimentBook experiments;
   late final releases = ReleaseCache(
     () => store.prefs['releases'] is Map ? Map<String, dynamic>.from(store.prefs['releases'] as Map) : <String, dynamic>{},
     (m) => store.setPref('releases', m),
@@ -140,7 +115,7 @@ class App {
 
   /// Fires on any change the home screen shows.
   Stream<void> get changes =>
-      StreamGroupLite.merge([store.changes, connections.changes, tunnels.changes, syncs.changes, experiments.changes, _daqChanges.stream]);
+      StreamGroupLite.merge([store.changes, connections.changes, tunnels.changes, syncs.changes, _daqChanges.stream]);
 }
 
 /// A tiny stream merge (no extra package).

@@ -50,7 +50,6 @@ dependencies:
   image_picker: ^1.2.4
   flutter_foreground_task: ^11.0.3
   wakelock_plus: ^1.8.2
-  sqlite3: ^3.9.3
   crypto: ^3.0.8
 dev_dependencies:
   flutter_test:
