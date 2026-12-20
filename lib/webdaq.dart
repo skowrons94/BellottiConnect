@@ -101,12 +101,12 @@ class WebDaq {
   /// ROOT files ("" when they are in the run folders).
   Future<({String data, String root})> folders() async {
     final c = await get('/api/server-control');
-    final dir = c is Map ? '${c['currentDirectory'] ?? ''}' : '';
+    final dir = sftpPath(c is Map ? '${c['currentDirectory'] ?? ''}' : '');
     if (!dir.startsWith('/')) throw WebDaqError('This WebDAQ does not say where its data are.');
     var root = '';
     try {
       final r = await get('/data/conversion/settings');
-      if (r is Map) root = '${r['root_dir'] ?? ''}'.trim();
+      if (r is Map) root = sftpPath('${r['root_dir'] ?? ''}'.trim());
     } on WebDaqError catch (e) {
       if (e.badToken) rethrow; // an older WebDAQ: the ROOT files are in the run folders
     }
@@ -470,4 +470,11 @@ String rate(double r) {
   if (r >= 1e6) return '${(r / 1e6).toStringAsFixed(2)} M/s';
   if (r >= 1e3) return '${(r / 1e3).toStringAsFixed(2)} k/s';
   return '${r.toStringAsFixed(r < 10 ? 1 : 0)} /s';
+}
+
+/// A Windows path (D:\WebDAQ\x) as SFTP names it (/D:/WebDAQ/x); others as they are.
+String sftpPath(String path) {
+  final m = RegExp(r'^([A-Za-z]):[\\/](.*)$').firstMatch(path);
+  if (m == null) return path;
+  return '/${m.group(1)}:/${m.group(2)!.replaceAll('\\', '/')}';
 }

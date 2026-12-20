@@ -24,6 +24,14 @@ Future<({int code, String out})> _run(String exe, List<String> args) async {
   }
 }
 
+Future<void> _detached(String exe, List<String> args) async {
+  try {
+    await Process.start(exe, args, mode: ProcessStartMode.detached);
+  } on ProcessException {
+    // Reported by the reachability wait that follows.
+  }
+}
+
 /// The name of the profile everywhere (a connection, a config file).
 const vpnName = 'LNGS (Bellotti Connect)';
 const _file = 'bellotti-lngs';
@@ -58,9 +66,13 @@ class VpnResult {
 }
 
 class Vpn {
-  Vpn({required this.profile, required this.dir, Run? run, String? os, this.env = const {}})
+  Vpn({required this.profile, required this.dir, Run? run, Future<void> Function(String, List<String>)? start, String? os, this.env = const {}})
     : _runner = run ?? _run,
+      _start = start ?? _detached,
       _os = os ?? Platform.operatingSystem;
+
+  /// Starts a program that stays (OpenVPN GUI in the tray) without waiting for it.
+  final Future<void> Function(String exe, List<String> args) _start;
 
   /// The profile's text.
   final String profile;
@@ -134,7 +146,7 @@ class Vpn {
   String get _gui {
     for (final base in [env['ProgramFiles'], env['ProgramW6432'], r'C:\Program Files']) {
       if (base == null) continue;
-      final f = p.windows.join(base, 'OpenVPN', 'bin', 'openvpn-gui.exe');
+      final f = p.join(base, 'OpenVPN', 'bin', 'openvpn-gui.exe');
       if (File(f).existsSync()) return f;
     }
     return '';
@@ -145,15 +157,18 @@ class Vpn {
     if (gui.isEmpty) return VpnResult(false, 'install');
     // OpenVPN GUI reads profiles from the user's OpenVPN\config folder.
     final home = env['USERPROFILE'] ?? '';
-    final target = File(p.windows.join(home, 'OpenVPN', 'config', _file, '$_file.ovpn'));
+    final target = File(p.join(home, 'OpenVPN', 'config', _file, '$_file.ovpn'));
     if (!await target.exists() || await target.readAsString() != profile) {
       await target.parent.create(recursive: true);
       await target.writeAsString(profile);
     }
-    final r = await _runner(gui, ['--command', what, '$_file.ovpn']);
-    if (r.code != 0 && what == 'connect') {
-      // Not running yet: start it on this profile.
-      await _runner(gui, ['--connect', '$_file.ovpn']);
+    // The GUI stays in the tray: never waited for. Running: it takes a
+    // command; not running: it starts on this profile.
+    final running = await _runner('tasklist', ['/FI', 'IMAGENAME eq openvpn-gui.exe', '/NH']);
+    if (running.out.toLowerCase().contains('openvpn-gui.exe')) {
+      await _start(gui, ['--command', what, '$_file.ovpn']);
+    } else if (what == 'connect') {
+      await _start(gui, ['--connect', '$_file.ovpn']);
     }
     return VpnResult(true, what == 'connect' ? 'OpenVPN asks for your LNGS user name and password.' : '');
   }

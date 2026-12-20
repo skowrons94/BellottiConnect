@@ -11,7 +11,11 @@ import 'sync.dart';
 
 /// What a sync copies from the source computer.
 class SyncSource {
-  SyncSource({required this.path, required this.kind, this.into = '', this.label = '', this.files = 'all'});
+  SyncSource({required this.path, required this.kind, this.into = '', this.label = '', this.files = 'all', List<String>? only})
+    : only = only ?? [];
+
+  /// Only these entries of the folder ("runs"/"folder"); all when empty.
+  List<String> only;
 
   /// Which files: "all", "raw" (all but ROOT files) or "root" (ROOT files only).
   String files;
@@ -43,6 +47,7 @@ class SyncSource {
     'into': into,
     if (label.isNotEmpty) 'label': label,
     if (files != 'all') 'files': files,
+    if (only.isNotEmpty) 'only': only,
   };
   factory SyncSource.fromJson(Map<String, dynamic> j) => SyncSource(
     path: '${j['path'] ?? ''}',
@@ -50,6 +55,7 @@ class SyncSource {
     into: '${j['into'] ?? ''}',
     label: '${j['label'] ?? ''}',
     files: const {'raw', 'root'}.contains(j['files']) ? '${j['files']}' : 'all',
+    only: [for (final n in (j['only'] as List? ?? const [])) '$n'],
   );
 }
 
@@ -71,6 +77,9 @@ class SyncPair {
 
   /// Files whose copy differs from the source, from the last check.
   List<String> differs = [];
+
+  /// What the last Verify found ('' when none).
+  String lastCheck = '';
   String name, srcHost, dstHost, dstDir;
   List<SyncSource> sources;
 
@@ -94,6 +103,7 @@ class SyncPair {
     'repeatMinutes': repeatMinutes,
     if (!verify) 'verify': false,
     if (differs.isNotEmpty) 'differs': differs,
+    if (lastCheck.isNotEmpty) 'lastCheck': lastCheck,
     if (lastAt != null) 'lastAt': lastAt!.toIso8601String(),
     'lastResult': lastResult,
   };
@@ -113,6 +123,7 @@ class SyncPair {
     verify: j['verify'] != false,
   )
     ..differs = [for (final d in (j['differs'] as List? ?? const [])) '$d']
+    ..lastCheck = '${j['lastCheck'] ?? ''}'
     ..lastAt = DateTime.tryParse('${j['lastAt']}')
     ..lastResult = '${j['lastResult'] ?? ''}';
 }
@@ -345,8 +356,13 @@ class Syncs {
     try {
       final sh = await shell?.call(host);
       if (sh != null) {
+        // Windows has no `date +%s` (cmd would even wait for a new date).
+        final home = await (await sftp(host)).absolute('.');
+        final cmd = windowsPath(home) != null
+            ? 'powershell -NoProfile -Command "[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()"'
+            : 'date +%s';
         // stdout only: a login script's warnings go to stderr.
-        final r = await runQuiet(sh, 'date +%s', limit: const Duration(seconds: 15));
+        final r = await runQuiet(sh, cmd, limit: const Duration(seconds: 15));
         final lines = r.out.trim().split('\n');
         return int.tryParse(lines.last.trim());
       }
@@ -413,7 +429,10 @@ class Syncs {
           names = [p.posix.basename(s.path)];
         } else {
           base = s.path;
-          names = [for (final i in await units(src, s.path, files: s.kind != 'runs')) i.name];
+          names = [
+            for (final i in await units(src, s.path, files: s.kind != 'runs'))
+              if (s.only.isEmpty || s.only.contains(i.name)) i.name,
+          ];
         }
         final list = <RunInfo>[];
         for (final n in names) {
@@ -556,7 +575,9 @@ class Syncs {
   /// Compares checksums of the chosen units' files that are on both sides
   /// (copies nothing). Held-back units are left out: a DAQ taking data is
   /// not read twice.
-  SyncJob verifyCopies(SyncPair pair, List<(SyncSource, RunInfo)> chosen) {
+  /// [found]: the whole compare, for the hold-back rules (the newest run
+  /// when the DAQ's state is not known).
+  SyncJob verifyCopies(SyncPair pair, List<(SyncSource, RunInfo)> chosen, {List<SourceUnits> found = const []}) {
     final running = runningFor(pair);
     if (running != null) return running;
     final job = SyncJob(pair, auto: false, checkOnly: true)
@@ -565,14 +586,16 @@ class Syncs {
     jobs.insert(0, job);
     changed();
     () async {
+      final pr = job.progress;
+      Future<T> orStop<T>(Future<T> f) => Future.any([f, pr.stopped.then<T>((_) => throw StateError('Stopped'))]);
       try {
-        final src = await _side(pair.srcHost);
-        final dst = await _side(pair.dstHost);
-        final clock = await _clock(pair.srcHost);
+        final src = await orStop(_side(pair.srcHost));
+        final dst = await orStop(_side(pair.dstHost));
+        final clock = await orStop(_clock(pair.srcHost));
         if (clock != null) _srcNow[pair.id] = clock;
         final todo = <(SyncSource, List<String>)>[
           for (final (s, u) in chosen)
-            if (holdReason(pair, const [], u, newest: false) == null)
+            if (holdReason(pair, found, u) == null)
               (s, [for (final f in u.files) if (!u.toSend.contains(f)) f.rel]),
         ];
         await _check(job, src, dst, todo);
@@ -581,15 +604,16 @@ class Syncs {
         job.state = job.progress.cancelled ? JobState.cancelled : JobState.failed;
         job.error = e is StateError ? e.message : '$e';
       }
+      // The copy's time and result stay: the repeats count from the copy.
       final now = pairs.where((x) => x.id == pair.id).firstOrNull ?? pair;
-      now.lastAt = DateTime.now();
-      now.lastResult = switch (job.state) {
+      job.error = switch (job.state) {
         JobState.done => job.differs > 0
-            ? '${job.differs} differ'
-            : '${job.same} files the same${job.unknown > 0 ? ', ${job.unknown} not checked' : ''}',
+            ? '${job.differs} differ from the source'
+            : '${job.same} the same${job.unknown > 0 ? ', ${job.unknown} not checked' : ''}',
         JobState.cancelled => 'Stopped',
-        _ => 'Failed: ${job.error}',
+        _ => job.error,
       };
+      now.lastCheck = job.error ?? '';
       jobs.removeWhere((j) => !j.running && j != job && j.pair.id == pair.id);
       await persist();
     }();

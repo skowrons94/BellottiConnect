@@ -53,4 +53,22 @@ void main() {
     expect(calls.last, ['nmcli', 'connection', 'down', 'id', vpnName]);
     dir.deleteSync(recursive: true);
   });
+
+  test('Windows: OpenVPN GUI is started without waiting for it', () async {
+    final started = <List<String>>[];
+    final dir = Directory.systemTemp.createTempSync('bcvpnw');
+    final gui = File('${dir.path}/OpenVPN/bin/openvpn-gui.exe')..createSync(recursive: true);
+    final v = Vpn(
+      profile: 'client\n',
+      dir: dir.path,
+      os: 'windows',
+      env: {'ProgramFiles': dir.path, 'USERPROFILE': dir.path},
+      run: (exe, args) async => (code: 0, out: 'INFO: No tasks are running'),
+      start: (exe, args) async => started.add([exe, ...args]),
+    );
+    expect((await v.connect()).ok, isTrue);
+    expect(started.single.skip(1), ['--connect', 'bellotti-lngs.ovpn']);
+    expect(gui.existsSync(), isTrue);
+    dir.deleteSync(recursive: true);
+  });
 }

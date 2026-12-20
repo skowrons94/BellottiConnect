@@ -120,6 +120,7 @@ class _PairCard extends StatelessWidget {
                   [
                     if (pair.lastAt != null) '${pair.lastResult} · ${_ago(pair.lastAt!)}' else 'Never run',
                     if (pair.repeatMinutes > 0) 'every ${pair.repeatMinutes} min',
+                    if (pair.lastCheck.isNotEmpty) 'checked: ${pair.lastCheck}',
                   ].join(' · '),
                   style: t.bodySmall?.copyWith(
                     color: pair.lastResult.startsWith('Failed') ? Theme.of(context).colorScheme.error : muted,
@@ -141,7 +142,11 @@ class _JobProgress extends StatelessWidget {
   Widget build(BuildContext context) {
     final pr = job.progress;
     final t = Theme.of(context).textTheme;
-    final f = pr.bytesTotal > 0 ? pr.bytesDone / pr.bytesTotal : null;
+    // Checking sums counts files; copying counts bytes.
+    final checking = job.checkOnly || pr.current.startsWith('Checking');
+    final f = checking
+        ? (pr.filesTotal > 0 ? pr.filesDone / pr.filesTotal : null)
+        : (pr.bytesTotal > 0 ? pr.bytesDone / pr.bytesTotal : null);
     return Column(
       mainAxisSize: MainAxisSize.min, // in a bottom bar: only its own height
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -153,8 +158,10 @@ class _JobProgress extends StatelessWidget {
           ],
         ),
         Text(
-          '${pr.runsDone + 1 > job.runs ? job.runs : pr.runsDone + 1} of ${job.runs} · '
-          '${humanBytes(pr.bytesDone)} of ${humanBytes(pr.bytesTotal)}',
+          checking
+              ? 'Checksums: ${pr.filesDone} of ${pr.filesTotal} files'
+              : '${pr.runsDone + 1 > job.runs ? job.runs : pr.runsDone + 1} of ${job.runs} · '
+                    '${humanBytes(pr.bytesDone)} of ${humanBytes(pr.bytesTotal)}',
           style: t.bodySmall,
         ),
         if (pr.current.isNotEmpty) Text(pr.current, style: t.bodySmall, overflow: TextOverflow.ellipsis),
@@ -197,11 +204,15 @@ class _SyncEditScreenState extends State<SyncEditScreen> {
     super.initState();
     final hosts = App.i.store.hosts;
     _src = widget.pair?.srcHost ?? widget.srcHost ?? hosts.where((h) => webdaqForward(h) != null && h.startPath.isNotEmpty).firstOrNull?.id;
-    _dst = widget.pair?.dstHost ?? hosts.where((h) => h.folders.isNotEmpty && !App.i.syncs.isDaq(h.id)).firstOrNull?.id;
+    // A drive near the source (the same group) first.
+    final group = App.i.store.byId[_src]?.group;
+    final drives = hosts.where((h) => h.shell && h.folders.isNotEmpty && !App.i.syncs.isDaq(h.id)).toList();
+    _dst = widget.pair?.dstHost ?? (drives.where((h) => h.group == group).firstOrNull ?? drives.firstOrNull)?.id;
     if (widget.sources != null) _sources.addAll(widget.sources!);
     if (widget.pair == null) {
       final d = _dst == null ? null : App.i.store.byId[_dst];
-      if (d != null && d.folders.isNotEmpty) _dstDir.text = d.folders.last.path;
+      // Chosen in the file browser: the folder is the person's to pick.
+      if (widget.sources == null && d != null && d.folders.isNotEmpty) _dstDir.text = d.folders.last.path;
       final h = _src == null ? null : App.i.store.byId[_src];
       if (widget.sources == null && h != null && h.startPath.startsWith('/')) _sources.add(SyncSource(path: h.startPath, kind: 'runs', into: 'data', label: 'Runs'));
     }
@@ -265,6 +276,7 @@ class _SyncEditScreenState extends State<SyncEditScreen> {
       verify: _verify,
     )
       ..differs = widget.pair?.differs ?? []
+      ..lastCheck = widget.pair?.lastCheck ?? ''
       ..lastAt = widget.pair?.lastAt
       ..lastResult = widget.pair?.lastResult ?? '';
     if (src == dst) {
@@ -310,7 +322,7 @@ class _SyncEditScreenState extends State<SyncEditScreen> {
               contentPadding: EdgeInsets.zero,
               leading: Icon(s.isFile ? Icons.insert_drive_file_outlined : (s.kind == 'runs' ? Icons.folder_copy_outlined : Icons.folder_outlined)),
               title: Text(s.shown),
-              subtitle: Text('${s.path}\nto ${s.into.isEmpty ? '(the destination folder)' : '${s.into}/'}'),
+              subtitle: Text('${s.path}${s.only.isEmpty ? '' : ': ${s.only.join(', ')}'}\nto ${s.into.isEmpty ? '(the destination folder)' : '${s.into}/'}'),
               isThreeLine: true,
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -639,7 +651,7 @@ class _SyncRunsScreenState extends State<SyncRunsScreen> {
       toast('Nothing copied yet.');
       return;
     }
-    App.i.syncs.verifyCopies(pair, units);
+    App.i.syncs.verifyCopies(pair, units, found: found);
   }
 
   @override
@@ -678,10 +690,13 @@ class _SyncRunsScreenState extends State<SyncRunsScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (last != null && last.state == JobState.failed)
+                    if (last != null && (last.state == JobState.failed || (last.checkOnly && last.error != null)))
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8),
-                        child: Text(last.error ?? 'Failed', style: TextStyle(color: scheme.error)),
+                        child: Text(
+                          last.error ?? 'Failed',
+                          style: TextStyle(color: last.state == JobState.failed || last.differs > 0 ? scheme.error : null),
+                        ),
                       ),
                     FilledButton.icon(
                       icon: const Icon(Icons.sync),
@@ -739,9 +754,9 @@ class _SyncRunsScreenState extends State<SyncRunsScreen> {
     final dir = pair.dstFor(s);
     final damaged = u.files.where((f) => pair.differs.contains(p.posix.join(dir, f.rel))).length;
     final (label, color) = switch (u.state) {
-      _ when damaged > 0 => ('$damaged file${damaged == 1 ? '' : 's'} differ from the DAQ (checksum), kept$links', bad(context)),
+      _ when damaged > 0 => ('${damaged == 1 ? '1 file differs' : '$damaged files differ'} from the source (checksum), kept$links', bad(context)),
       RunSync.same => ('Copied$links', good(context)),
-      RunSync.conflict => ('${u.conflicts.length} file${u.conflicts.length == 1 ? '' : 's'} differ on the drive, kept$links', bad(context)),
+      RunSync.conflict => ('${u.conflicts.length == 1 ? '1 file differs' : '${u.conflicts.length} files differ'} on the drive, kept$links', bad(context)),
       _ when hold != null => ('$hold · ${humanBytes(u.bytesToSend)}', warn(context)),
       RunSync.missing => ('New · ${humanBytes(u.bytes)}$links', scheme.primary),
       RunSync.partial => ('${u.toSend.length} of ${u.files.length} files missing · ${humanBytes(u.bytesToSend)}$conflicts$links', scheme.primary),

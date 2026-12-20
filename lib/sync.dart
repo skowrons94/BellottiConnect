@@ -196,8 +196,10 @@ class SftpSide implements Side {
     final sh = shell;
     if (sh == null) return null;
     final win = windowsPath(path);
+    // cmd and PowerShell would expand these inside the quotes: not checked.
+    if (win != null && RegExp(r'[%$`!"]').hasMatch(win)) return null;
     final command = win != null
-        ? 'certutil -hashfile "$win" SHA256'
+        ? 'cmd /c start "" /b /low /wait certutil -hashfile "$win" SHA256'
         : 'if command -v ionice >/dev/null; then nice -n 19 ionice -c3 sha256sum -- ${shellQuote(path)}; '
               'else nice -n 19 sha256sum -- ${shellQuote(path)}; fi';
     try {
@@ -597,8 +599,13 @@ Future<Map<String, Check>> verifyFiles(Side src, String srcDir, Side dst, String
     if (pr.cancelled) break;
     pr.current = 'Checking $rel';
     onProgress?.call();
-    final a = await src.checksum(p.posix.join(srcDir, rel));
-    final b = a == null ? null : await dst.checksum(p.posix.join(dstDir, rel));
+    // Stop ends the wait at once (the sum of a large file takes minutes).
+    Future<String?> sum(Side side, String path) =>
+        Future.any([side.checksum(path), pr.stopped.then<String?>((_) => null)]);
+    // The copy first: the DAQ's disk is read only for a file that is there.
+    final b = await sum(dst, p.posix.join(dstDir, rel));
+    final a = b == null || pr.cancelled ? null : await sum(src, p.posix.join(srcDir, rel));
+    if (pr.cancelled) break;
     out[rel] = a == null || b == null ? Check.unknown : (a == b ? Check.same : Check.differs);
     pr.filesDone++;
     onProgress?.call();

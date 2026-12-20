@@ -10,6 +10,9 @@ void main() {
     expect(isNewer('7.1', '7.1.0'), isFalse);
     expect(isNewer('7.10', '7.9'), isTrue);
     expect(isNewer('7.0', 'unknown'), isFalse);
+    expect(isNewer('7.1', '7f3e1a2'), isFalse); // a commit, not a version
+    expect(isNewer('7.1', '0abc123-dirty'), isFalse);
+    expect(isNewer('7.2', 'v7.1-3-gabc123'), isTrue);
   });
 
   test('the app version is the one in pubspec.yaml', () {

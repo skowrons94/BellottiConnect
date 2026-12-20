@@ -25,7 +25,8 @@ class Release {
 
 /// "v7.1" → [7, 1]; null when not a version.
 List<int>? versionParts(String v) {
-  final m = RegExp(r'^v?(\d+(?:\.\d+)*)').firstMatch(v.trim());
+  // At least "7.1", and not the start of a commit hash ("7f3e1a2").
+  final m = RegExp(r'^v?(\d+(?:\.\d+)+)(?![0-9A-Za-z])').firstMatch(v.trim());
   return m == null ? null : [for (final x in m.group(1)!.split('.')) int.parse(x)];
 }
 
@@ -90,16 +91,13 @@ class ReleaseCache {
     if (!force && c is Map) {
       final at = DateTime.tryParse('${c['at']}');
       if (at != null && DateTime.now().difference(at).inHours < 24) {
-        return c['version'] == null
-            ? null
-            : Release('${c['version']}', '${c['page'] ?? ''}', Map<String, String>.from(c['assets'] as Map? ?? const {}));
+        return Release('${c['version']}', '${c['page'] ?? ''}', Map<String, String>.from(c['assets'] as Map? ?? const {}));
       }
     }
     final r = await _fetch(url);
-    all[url] = {
-      'at': DateTime.now().toIso8601String(),
-      if (r != null) ...{'version': r.version, 'page': r.page, 'assets': r.assets},
-    };
+    // A failed look (offline, rate limit) is not remembered: tried again next time.
+    if (r == null) return null;
+    all[url] = {'at': DateTime.now().toIso8601String(), 'version': r.version, 'page': r.page, 'assets': r.assets};
     await save(all);
     return r;
   }

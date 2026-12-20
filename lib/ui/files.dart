@@ -167,9 +167,13 @@ class _FilesScreenState extends State<FilesScreen> {
 
   /// A new sync of the chosen entries to another computer, then its list.
   Future<void> _syncChosen() async {
+    final chosen = [for (final e in _entries) if (_chosen.contains(e.filename)) e];
+    // Run folders stay runs: the run being taken and the newest are held back.
+    final runs = [for (final e in chosen) if (_isDir(e) && runNumber(e.filename) != null) e.filename];
     final sources = [
-      for (final e in _entries)
-        if (_chosen.contains(e.filename))
+      if (runs.isNotEmpty) SyncSource(path: _path, kind: 'runs', into: p.posix.basename(_path), only: runs),
+      for (final e in chosen)
+        if (!runs.contains(e.filename))
           _isDir(e)
               ? SyncSource(path: p.posix.join(_path, e.filename), kind: 'folder', into: e.filename)
               : SyncSource(path: p.posix.join(_path, e.filename), kind: 'file'),
