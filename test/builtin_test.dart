@@ -58,7 +58,7 @@ void main() {
   test('every built-in host that skips the first-connection question has its key shipped', () {
     final keys = File('assets/known_hosts').readAsStringSync();
     final known = KnownHosts(File('${Directory.systemTemp.createTempSync('bc').path}/kh'), builtIn: keys);
-    for (final id in ['bellotti-data', 'shades-control', 'shades-daq', 'daq-12c12c', 'daq-12c12c-2', 'luna-login']) {
+    for (final id in ['bellotti-data', 'shades-control', 'shades-daq', 'daq-12c12c', 'daq-12c12c-2', 'luna-login', 'lunaserver', 'luna400-daq', 'luna400-win']) {
       expect(known.isBuiltIn(id), isTrue, reason: id);
     }
     expect(known.isBuiltIn('lngs-linux'), isFalse);
