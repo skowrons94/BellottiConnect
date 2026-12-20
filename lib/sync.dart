@@ -339,7 +339,8 @@ Future<List<Item>> units(Side src, String srcDir, {bool files = true}) async {
 Future<List<String>> runFolders(Side src, String srcDir) async => [for (final i in await units(src, srcDir, files: false)) i.name];
 
 /// What the unit [name] in [srcDir] (a folder or a file) needs in [dstDir].
-Future<RunInfo> compareRun(Side src, String srcDir, Side dst, String dstDir, String name) async {
+/// [keep]: which files count (by their path in the unit); all when null.
+Future<RunInfo> compareRun(Side src, String srcDir, Side dst, String dstDir, String name, {bool Function(String rel)? keep}) async {
   final top = await src.stat(p.posix.join(srcDir, name));
   if (top == null) throw StateError('${p.posix.join(srcDir, name)} is not there.');
   final files = <Want>[];
@@ -351,7 +352,7 @@ Future<RunInfo> compareRun(Side src, String srcDir, Side dst, String dstDir, Str
         links++;
       } else if (i.dir) {
         await walk(r);
-      } else if (!isTemp(i.name)) {
+      } else if (!isTemp(i.name) && (keep == null || keep(r))) {
         files.add((rel: r, size: i.size, mtime: i.mtime));
       }
     }
@@ -359,7 +360,7 @@ Future<RunInfo> compareRun(Side src, String srcDir, Side dst, String dstDir, Str
 
   if (top.dir) {
     await walk(name);
-  } else {
+  } else if (keep == null || keep(name)) {
     files.add((rel: name, size: top.size, mtime: top.mtime));
   }
   final toSend = <Want>[], conflicts = <Want>[];
@@ -387,7 +388,7 @@ Future<RunInfo> compareRun(Side src, String srcDir, Side dst, String dstDir, Str
     isFile: !top.dir,
     conflicts: conflicts,
     links: links,
-    makeDir: top.dir && dirThere == null && files.isEmpty,
+    makeDir: top.dir && dirThere == null && files.isEmpty && keep == null,
   );
 }
 

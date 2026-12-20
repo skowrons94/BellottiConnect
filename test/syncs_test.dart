@@ -146,4 +146,25 @@ void main() {
     final again = SyncPair.fromJson(pair('/data/y', '/d').toJson());
     expect((again.sources.single.into, again.dstFor(again.sources.single)), ('data', '/d/data'));
   });
+
+  test('raw or ROOT only: a run counts only the files of that kind', () async {
+    final d = Directory.systemTemp.createTempSync('bcf');
+    for (final n in ['run1/data.bin', 'run1/run1.root', 'run2/data.bin']) {
+      File(p.join(d.path, 'src', n))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(n);
+    }
+    Directory(p.join(d.path, 'dst')).createSync();
+    final side = LocalSide();
+    Future<RunInfo> cmp(String run, String files) => compareRun(side, p.join(d.path, 'src'), side, p.join(d.path, 'dst'), run,
+        keep: SyncSource(path: '', kind: 'runs', files: files).keep);
+    expect((await cmp('run1', 'raw')).toSend.map((f) => f.rel), ['run1/data.bin']);
+    expect((await cmp('run1', 'root')).toSend.map((f) => f.rel), ['run1/run1.root']);
+    expect((await cmp('run1', 'all')).toSend.length, 2);
+    final none = await cmp('run2', 'root');
+    expect(none.files, isEmpty);
+    expect(none.makeDir, isFalse); // no empty run folder made for it
+    expect(SyncSource.fromJson(SyncSource(path: '/x', kind: 'runs', files: 'root').toJson()).files, 'root');
+    d.deleteSync(recursive: true);
+  });
 }

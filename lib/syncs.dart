@@ -11,7 +11,17 @@ import 'sync.dart';
 
 /// What a sync copies from the source computer.
 class SyncSource {
-  SyncSource({required this.path, required this.kind, this.into = '', this.label = ''});
+  SyncSource({required this.path, required this.kind, this.into = '', this.label = '', this.files = 'all'});
+
+  /// Which files: "all", "raw" (all but ROOT files) or "root" (ROOT files only).
+  String files;
+
+  /// Whether a file (its path in the unit) is copied.
+  bool Function(String rel)? get keep => switch (files) {
+    'raw' => (r) => !r.toLowerCase().endsWith('.root'),
+    'root' => (r) => r.toLowerCase().endsWith('.root'),
+    _ => null,
+  };
 
   /// A folder or a file on the source computer.
   String path;
@@ -27,12 +37,19 @@ class SyncSource {
   bool get isFile => kind == 'file';
   String get shown => label.isNotEmpty ? label : (kind == 'runs' ? 'Runs' : kind == 'file' ? 'File' : 'Folder');
 
-  Map<String, dynamic> toJson() => {'path': path, 'kind': kind, 'into': into, if (label.isNotEmpty) 'label': label};
+  Map<String, dynamic> toJson() => {
+    'path': path,
+    'kind': kind,
+    'into': into,
+    if (label.isNotEmpty) 'label': label,
+    if (files != 'all') 'files': files,
+  };
   factory SyncSource.fromJson(Map<String, dynamic> j) => SyncSource(
     path: '${j['path'] ?? ''}',
     kind: const {'runs', 'folder', 'file'}.contains(j['kind']) ? '${j['kind']}' : 'folder',
     into: '${j['into'] ?? ''}',
     label: '${j['label'] ?? ''}',
+    files: const {'raw', 'root'}.contains(j['files']) ? '${j['files']}' : 'all',
   );
 }
 
@@ -383,7 +400,8 @@ class Syncs {
         }
         final list = <RunInfo>[];
         for (final n in names) {
-          list.add(await compareRun(src, base, dst, pair.dstFor(s), n));
+          final u = await compareRun(src, base, dst, pair.dstFor(s), n, keep: s.keep);
+          if (s.keep == null || u.files.isNotEmpty) list.add(u);
           onRun?.call(++done, 0);
         }
         out.add(SourceUnits(s, list));
@@ -430,7 +448,7 @@ class Syncs {
           final base = s.isFile ? p.posix.dirname(s.path) : s.path;
           pr.current = 'Comparing ${u.name}';
           changed(force: false);
-          final now = await orStop(compareRun(src, base, dst, pair.dstFor(s), u.name));
+          final now = await orStop(compareRun(src, base, dst, pair.dstFor(s), u.name, keep: s.keep));
           // Held back now (it started being written): not copied.
           if (holdReason(pair, const [], now, newest: false) == null) fresh.add((s, now));
         }
