@@ -70,6 +70,7 @@ class Host {
     List<Folder>? folders,
     this.shell = true,
     this.builtIn = false,
+    this.ownUser = false,
   }) : forwards = forwards ?? [],
        folders = folders ?? [];
 
@@ -102,6 +103,9 @@ class Host {
   /// installed version's definition, keeping the user name typed here.
   bool builtIn;
 
+  /// A built-in computer's user name changed here: kept over the shipped one.
+  bool ownUser;
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
@@ -116,6 +120,7 @@ class Host {
     if (folders.isNotEmpty) 'folders': folders.map((f) => f.toJson()).toList(),
     if (!shell) 'shell': false,
     if (builtIn) 'builtIn': true,
+    if (ownUser) 'ownUser': true,
   };
 
   factory Host.fromJson(Map<String, dynamic> j) => Host(
@@ -136,6 +141,7 @@ class Host {
     ],
     shell: j['shell'] != false,
     builtIn: j['builtIn'] == true,
+    ownUser: j['ownUser'] == true,
   );
 
   Host copy() => Host.fromJson(toJson());

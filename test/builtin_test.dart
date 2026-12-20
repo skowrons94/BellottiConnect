@@ -24,6 +24,16 @@ void main() {
     expect(local[1].username, 'luna');
   });
 
+  test('a built-in user name changed on the login screen stays over the shipped one', () {
+    final local = [h('daq', user: 'skowronski')..ownUser = true];
+    expect(syncBuiltIn(local, [h('daq', user: 'luna')]), isFalse);
+    expect(local[0].username, 'skowronski');
+    expect(local[0].ownUser, isTrue);
+    final back = [Host.fromJson(local[0].toJson())];
+    syncBuiltIn(back, [h('daq', user: 'luna')]);
+    expect(back[0].username, 'skowronski');
+  });
+
   test('edits of a built-in host are reset to the shipped definition', () {
     final local = [h('gate', host: 'edited')];
     syncBuiltIn(local, [h('gate', host: 'shipped')]);

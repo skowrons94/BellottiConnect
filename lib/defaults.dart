@@ -9,7 +9,7 @@ List<Host> bellottiHosts() => [for (final h in _hosts()) h..builtIn = true];
 
 /// Brings [local] (changed in place) in line with the built-in hosts of this
 /// version: they replace the saved ones (a user name typed here stays when
-/// the built-in host has none), built-in hosts no longer shipped go, and the
+/// the built-in host has none or the user changed it), built-in hosts no longer shipped go, and the
 /// computers added on this device stay, after the built-in ones. One reached
 /// through a host that went keeps its jump: connecting says so, instead of
 /// trying its private address directly.
@@ -19,8 +19,15 @@ bool syncBuiltIn(List<Host> local, List<Host> shipped) {
   final old = {for (final h in local) h.id: h};
   final ids = {for (final h in shipped) h.id};
   for (final h in shipped) {
-    final typed = old[h.id]?.username ?? '';
-    if (h.username.isEmpty) h.username = typed;
+    final o = old[h.id];
+    final typed = o?.username ?? '';
+    if (h.username.isEmpty) {
+      h.username = typed;
+    } else if (o != null && o.ownUser && typed.isNotEmpty) {
+      h
+        ..username = typed
+        ..ownUser = true;
+    }
   }
   final own = local.where((h) => !h.builtIn && !ids.contains(h.id)).toList();
   local
@@ -34,7 +41,12 @@ String jsonList(List<Host> hosts) => [for (final h in hosts) h.toJson()].toStrin
 
 /// Remote desktops, through a tunnel to the computer: [local] is the port
 /// on this device (fixed, so the desktop program can remember it).
-Forward rdp(int local) => Forward(label: 'Remote Desktop', remotePort: 3389, localPort: local, url: 'rdp://full%20address=s:127.0.0.1:{port}');
+Forward rdp(int local) => Forward(
+  label: 'Remote Desktop',
+  remotePort: 3389,
+  localPort: local,
+  url: 'rdp://full%20address=s:127.0.0.1:{port}',
+);
 Forward nx(int local) => Forward(label: 'NoMachine', remotePort: 4000, localPort: local, url: 'nx://127.0.0.1:{port}');
 Forward vnc(int local) => Forward(label: 'VNC', remotePort: 5900, localPort: local, url: 'vnc://127.0.0.1:{port}');
 
@@ -97,7 +109,10 @@ List<Host> _hosts() => [
     username: 'luna',
     jump: 'bellotti-data',
     group: '12C+12C',
-    forwards: [Forward(label: 'WebDAQ', remotePort: 3000, localPort: 3000, url: 'http://127.0.0.1:{port}/'), nx(14002)],
+    forwards: [
+      Forward(label: 'WebDAQ', remotePort: 3000, localPort: 3000, url: 'http://127.0.0.1:{port}/'),
+      nx(14002),
+    ],
   ),
   Host(
     id: 'win-12c12c',

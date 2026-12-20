@@ -167,8 +167,12 @@ class _JobProgress extends StatelessWidget {
 
 /// A new sync, or one changed.
 class SyncEditScreen extends StatefulWidget {
-  const SyncEditScreen({super.key, this.pair});
+  const SyncEditScreen({super.key, this.pair, this.srcHost, this.sources});
   final SyncPair? pair;
+
+  /// A new sync of these, chosen in the file browser of [srcHost].
+  final String? srcHost;
+  final List<SyncSource>? sources;
   @override
   State<SyncEditScreen> createState() => _SyncEditScreenState();
 }
@@ -191,13 +195,14 @@ class _SyncEditScreenState extends State<SyncEditScreen> {
   void initState() {
     super.initState();
     final hosts = App.i.store.hosts;
-    _src = widget.pair?.srcHost ?? hosts.where((h) => webdaqForward(h) != null && h.startPath.isNotEmpty).firstOrNull?.id;
+    _src = widget.pair?.srcHost ?? widget.srcHost ?? hosts.where((h) => webdaqForward(h) != null && h.startPath.isNotEmpty).firstOrNull?.id;
     _dst = widget.pair?.dstHost ?? hosts.where((h) => h.folders.isNotEmpty && !App.i.syncs.isDaq(h.id)).firstOrNull?.id;
+    if (widget.sources != null) _sources.addAll(widget.sources!);
     if (widget.pair == null) {
       final d = _dst == null ? null : App.i.store.byId[_dst];
       if (d != null && d.folders.isNotEmpty) _dstDir.text = d.folders.last.path;
       final h = _src == null ? null : App.i.store.byId[_src];
-      if (h != null && h.startPath.startsWith('/')) _sources.add(SyncSource(path: h.startPath, kind: 'runs', into: 'data', label: 'Runs'));
+      if (widget.sources == null && h != null && h.startPath.startsWith('/')) _sources.add(SyncSource(path: h.startPath, kind: 'runs', into: 'data', label: 'Runs'));
     }
   }
 
@@ -269,7 +274,7 @@ class _SyncEditScreenState extends State<SyncEditScreen> {
       }
     }
     await App.i.syncs.put(pair);
-    if (mounted) Navigator.pop(context);
+    if (mounted) Navigator.pop(context, pair);
   }
 
   @override

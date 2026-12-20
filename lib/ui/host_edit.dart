@@ -42,7 +42,11 @@ class _HostEditScreenState extends State<HostEditScreen> {
 
   /// Built into the app: only the login can be changed here.
   late final bool _locked = _h.builtIn;
-  late final bool _fixedUser = _locked && bellottiHosts().any((x) => x.id == _h.id && x.username.isNotEmpty);
+
+  /// The user name the app ships for it ('' when none).
+  late final String _shippedUser = _locked
+      ? (bellottiHosts().where((x) => x.id == _h.id).firstOrNull?.username ?? '')
+      : '';
 
   @override
   void initState() {
@@ -70,13 +74,13 @@ class _HostEditScreenState extends State<HostEditScreen> {
           children: [
             if (_locked) ...[
               Text(
-                '${_fixedUser ? '${_h.username}@' : ''}${_h.hostname}${_h.jump == null ? '' : ' · via ${App.i.store.byId[_h.jump]?.name ?? _h.jump}'}',
+                '${_h.hostname}${_h.jump == null ? '' : ' · via ${App.i.store.byId[_h.jump]?.name ?? _h.jump}'}',
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
               const SizedBox(height: 4),
               Text('Built into the app; new versions update it.', style: Theme.of(context).textTheme.bodySmall),
               const SizedBox(height: 16),
-              if (!_fixedUser) _field(_user, 'User name'),
+              _field(_user, _shippedUser.isEmpty ? 'User name' : 'User name (empty: $_shippedUser)'),
             ] else ...[
               _field(_name, 'Name', required: true),
               _field(_hostname, 'Address (name or IP)', required: true),
@@ -141,6 +145,17 @@ class _HostEditScreenState extends State<HostEditScreen> {
               obscureText: true,
               decoration: const InputDecoration(labelText: 'Key passphrase (if any)', border: OutlineInputBorder()),
             ),
+            if (_hasPassword)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: () async {
+                    await App.i.store.secrets.setPassword(_h.id, null);
+                    setState(() => _hasPassword = false);
+                  },
+                  child: const Text('Remove the saved password'),
+                ),
+              ),
             if (_hasKey)
               Align(
                 alignment: Alignment.centerLeft,
@@ -235,17 +250,20 @@ class _HostEditScreenState extends State<HostEditScreen> {
     if (!_form.currentState!.validate()) return;
     final store = App.i.store;
     final id = _h.id.isEmpty ? store.freeId(_name.text) : _h.id;
+    var user = _user.text.trim();
+    if (_shippedUser.isNotEmpty && user.isEmpty) user = _shippedUser;
     final h = Host(
       id: id,
       name: _name.text.trim(),
       hostname: _hostname.text.trim(),
       port: int.parse(_port.text.trim()),
-      username: _user.text.trim(),
+      username: user,
       jump: _jump,
       group: _group.text.trim(),
       notes: _notes.text.trim(),
       startPath: _start.text.trim(),
       builtIn: _h.builtIn,
+      ownUser: _shippedUser.isNotEmpty && user != _shippedUser,
       shell: _h.shell,
       folders: [for (final f in _h.folders) Folder(label: f.label, path: f.path)],
       forwards: [

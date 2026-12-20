@@ -270,7 +270,10 @@ class _DaqCard extends StatelessWidget {
     }
     return Card(
       margin: const EdgeInsets.only(top: 4, bottom: 8),
-      child: Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Column(children: rows)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(children: rows),
+      ),
     );
   }
 }
@@ -350,7 +353,12 @@ class HostCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                _HostIcon(connected: connected, scheme: scheme, desktop: !h.shell),
+                // A press connects; a second one disconnects.
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: h.shell ? () => _menu(context, connected ? 'disconnect' : 'connect') : null,
+                  child: _HostIcon(connected: connected, scheme: scheme, desktop: !h.shell),
+                ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -417,7 +425,9 @@ class HostCard extends StatelessWidget {
                     label: Text(f.label),
                     onPressed: () => Navigator.push(
                       context,
-                      MaterialPageRoute<void>(builder: (_) => FilesScreen(host: h, path: f.path)),
+                      MaterialPageRoute<void>(
+                        builder: (_) => FilesScreen(host: h, path: f.path),
+                      ),
                     ),
                   ),
                 for (final f in h.forwards) _ForwardButton(host: h, forward: f, tunnel: app.tunnels.find(h, f)),
@@ -490,15 +500,21 @@ class _ForwardButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final on = tunnel != null;
     final label = on ? '${forward.label} :${tunnel!.localPort}' : forward.label;
+    // A second press stops it (the tunnels card above still opens it).
     return on
-        ? FilledButton.icon(
-            icon: Icon(_isDesktop(forward) ? Icons.desktop_windows_outlined : Icons.open_in_new, size: 18),
-            label: Text(label),
-            onPressed: () => useForward(context, host, forward),
+        ? Tooltip(
+            message: 'Stop',
+            child: FilledButton.icon(
+              icon: const Icon(Icons.stop_circle_outlined, size: 18),
+              label: Text(label),
+              onPressed: () => App.i.tunnels.stop(host, forward),
+            ),
           )
         : OutlinedButton.icon(
             icon: Icon(
-              _isDesktop(forward) ? Icons.desktop_windows_outlined : (forward.url.isEmpty ? Icons.swap_horiz : Icons.language),
+              _isDesktop(forward)
+                  ? Icons.desktop_windows_outlined
+                  : (forward.url.isEmpty ? Icons.swap_horiz : Icons.language),
               size: 18,
             ),
             label: Text(label),

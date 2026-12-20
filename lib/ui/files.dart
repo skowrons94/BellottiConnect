@@ -14,7 +14,9 @@ import '../model.dart';
 import '../ssh.dart';
 import '../store.dart';
 import '../sync.dart';
+import '../syncs.dart';
 import '../transfer.dart';
+import 'sync_screen.dart';
 
 /// Browse a computer's files; download files or whole folders, upload.
 /// There is no delete or rename: the data on these computers are not to be
@@ -124,6 +126,7 @@ class _FilesScreenState extends State<FilesScreen> {
       }
       if (!mounted) return;
       setState(() {
+        if (path != _path) _chosen.clear();
         _linkDirs = linkDirs;
         _path = path;
         _entries = all;
@@ -141,6 +144,45 @@ class _FilesScreenState extends State<FilesScreen> {
   }
 
   Set<String> _linkDirs = {};
+
+  /// Entries chosen with a long press or a right click (names in [_path]).
+  final _chosen = <String>{};
+
+  void _toggle(SftpName e) =>
+      setState(() => _chosen.contains(e.filename) ? _chosen.remove(e.filename) : _chosen.add(e.filename));
+
+  Future<void> _downloadChosen() async {
+    final sftp = await _client();
+    if (sftp == null) return;
+    final dir = await _downloadDir();
+    if (dir == null) return;
+    for (final n in _chosen) {
+      App.i.transfers.download(sftp, p.posix.join(_path, n), dir);
+    }
+    toast('Downloading ${_chosen.length} to $dir');
+    setState(_chosen.clear);
+  }
+
+  /// A new sync of the chosen entries to another computer, then its list.
+  Future<void> _syncChosen() async {
+    final sources = [
+      for (final e in _entries)
+        if (_chosen.contains(e.filename))
+          _isDir(e)
+              ? SyncSource(path: p.posix.join(_path, e.filename), kind: 'folder', into: e.filename)
+              : SyncSource(path: p.posix.join(_path, e.filename), kind: 'file'),
+    ];
+    final pair = await Navigator.push<SyncPair>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SyncEditScreen(srcHost: widget.host.id, sources: sources),
+      ),
+    );
+    if (pair == null || !mounted) return;
+    setState(_chosen.clear);
+    await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => SyncRunsScreen(pair: pair)));
+  }
+
   bool _isDir(SftpName e) => e.attr.isDirectory || _linkDirs.contains(e.filename);
 
   Future<String?> _downloadDir() async {
@@ -243,44 +285,64 @@ class _FilesScreenState extends State<FilesScreen> {
   Widget build(BuildContext context) {
     final visible = _showHidden ? _entries : _entries.where((e) => !e.filename.startsWith('.')).toList();
     final parent = p.posix.dirname(_path);
+    final choosing = _chosen.isNotEmpty;
     return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.host.name),
-        actions: [
-          // A DAQ's files are not changed from here: no upload, no new folder.
-          if (!_daq) IconButton(tooltip: 'Upload files', icon: const Icon(Icons.upload_file), onPressed: _uploadFiles),
-          if (!isMobile && !_daq)
-            IconButton(
-              tooltip: 'Upload a folder',
-              icon: const Icon(Icons.drive_folder_upload),
-              onPressed: _uploadFolder,
+      appBar: choosing
+          ? AppBar(
+              leading: IconButton(
+                tooltip: 'Clear',
+                icon: const Icon(Icons.close),
+                onPressed: () => setState(_chosen.clear),
+              ),
+              title: Text('${_chosen.length} chosen'),
+              actions: [
+                IconButton(
+                  tooltip: 'All',
+                  icon: const Icon(Icons.select_all),
+                  onPressed: () => setState(() => _chosen.addAll(visible.map((e) => e.filename))),
+                ),
+                IconButton(tooltip: 'Download', icon: const Icon(Icons.download), onPressed: _downloadChosen),
+                IconButton(tooltip: 'Sync to another computer', icon: const Icon(Icons.sync), onPressed: _syncChosen),
+              ],
+            )
+          : AppBar(
+              title: Text(widget.host.name),
+              actions: [
+                // A DAQ's files are not changed from here: no upload, no new folder.
+                if (!_daq)
+                  IconButton(tooltip: 'Upload files', icon: const Icon(Icons.upload_file), onPressed: _uploadFiles),
+                if (!isMobile && !_daq)
+                  IconButton(
+                    tooltip: 'Upload a folder',
+                    icon: const Icon(Icons.drive_folder_upload),
+                    onPressed: _uploadFolder,
+                  ),
+                PopupMenuButton<String>(
+                  onSelected: (v) {
+                    switch (v) {
+                      case 'mkdir':
+                        _mkdir();
+                      case 'goto':
+                        _goTo();
+                      case 'home':
+                        _list(_home);
+                      case 'hidden':
+                        setState(() => _showHidden = !_showHidden);
+                      case 'copy':
+                        Clipboard.setData(ClipboardData(text: _path));
+                        toast('Copied $_path');
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    if (!_daq) const PopupMenuItem(value: 'mkdir', child: Text('New folder')),
+                    const PopupMenuItem(value: 'goto', child: Text('Go to folder…')),
+                    const PopupMenuItem(value: 'home', child: Text('Home folder')),
+                    const PopupMenuItem(value: 'copy', child: Text('Copy this path')),
+                    CheckedPopupMenuItem(value: 'hidden', checked: _showHidden, child: const Text('Hidden files')),
+                  ],
+                ),
+              ],
             ),
-          PopupMenuButton<String>(
-            onSelected: (v) {
-              switch (v) {
-                case 'mkdir':
-                  _mkdir();
-                case 'goto':
-                  _goTo();
-                case 'home':
-                  _list(_home);
-                case 'hidden':
-                  setState(() => _showHidden = !_showHidden);
-                case 'copy':
-                  Clipboard.setData(ClipboardData(text: _path));
-                  toast('Copied $_path');
-              }
-            },
-            itemBuilder: (_) => [
-              if (!_daq) const PopupMenuItem(value: 'mkdir', child: Text('New folder')),
-              const PopupMenuItem(value: 'goto', child: Text('Go to folder…')),
-              const PopupMenuItem(value: 'home', child: Text('Home folder')),
-              const PopupMenuItem(value: 'copy', child: Text('Copy this path')),
-              CheckedPopupMenuItem(value: 'hidden', checked: _showHidden, child: const Text('Hidden files')),
-            ],
-          ),
-        ],
-      ),
       body: Column(
         children: [
           Material(
@@ -340,21 +402,31 @@ class _FilesScreenState extends State<FilesScreen> {
     final when = mtime == null
         ? ''
         : DateTime.fromMillisecondsSinceEpoch(mtime * 1000).toLocal().toString().substring(0, 16);
-    return ListTile(
+    final chosen = _chosen.contains(e.filename);
+    final tile = ListTile(
       dense: true,
+      selected: chosen,
       leading: Icon(
-        dir ? Icons.folder : Icons.insert_drive_file_outlined,
-        color: dir ? Theme.of(context).colorScheme.primary : null,
+        chosen ? Icons.check_circle : (dir ? Icons.folder : Icons.insert_drive_file_outlined),
+        color: dir && !chosen ? Theme.of(context).colorScheme.primary : null,
       ),
       title: Text(e.filename, overflow: TextOverflow.ellipsis),
       subtitle: Text([if (!dir && size != null) humanBytes(size), when].where((s) => s.isNotEmpty).join(' · ')),
-      onTap: dir ? () => _list(p.posix.join(_path, e.filename)) : () => _download(e),
-      trailing: IconButton(
-        tooltip: dir ? 'Download the folder' : 'Download',
-        icon: const Icon(Icons.download),
-        onPressed: () => _download(e),
-      ),
+      // While choosing, a press adds or removes; a long press starts it.
+      onTap: _chosen.isNotEmpty
+          ? () => _toggle(e)
+          : (dir ? () => _list(p.posix.join(_path, e.filename)) : () => _download(e)),
+      onLongPress: () => _toggle(e),
+      trailing: _chosen.isNotEmpty
+          ? null
+          : IconButton(
+              tooltip: dir ? 'Download the folder' : 'Download',
+              icon: const Icon(Icons.download),
+              onPressed: () => _download(e),
+            ),
     );
+    // A right click chooses too (desktop).
+    return GestureDetector(onSecondaryTap: () => _toggle(e), child: tile);
   }
 }
 
@@ -403,7 +475,11 @@ class TransfersPanel extends StatelessWidget {
             : '${t.filesDone}/${t.filesTotal} files · ${humanBytes(t.bytesDone)} of ${humanBytes(t.bytesTotal)}',
       TransferState.done =>
         'Done · ${t.filesTotal} files, ${humanBytes(t.bytesTotal)}'
-            '${t.filesSkipped == 0 ? '' : t.upload ? ' · not replaced, already there: ${t.skippedNames.take(3).join(', ')}${t.skippedNames.length > 3 ? '…' : ''}' : ' (${t.filesSkipped} already here)'}',
+            '${t.filesSkipped == 0
+                ? ''
+                : t.upload
+                ? ' · not replaced, already there: ${t.skippedNames.take(3).join(', ')}${t.skippedNames.length > 3 ? '…' : ''}'
+                : ' (${t.filesSkipped} already here)'}',
       TransferState.failed => 'Failed: ${t.error}',
       TransferState.cancelled => 'Cancelled',
     };
