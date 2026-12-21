@@ -40,7 +40,9 @@ class Desktop {
       // and copies keep running, the tray menu brings it back and Quit there
       // ends the app. Without a tray, a running copy is asked about first;
       // otherwise closing quits. Linux hides (after asking) only while
-      // something is connected, as its panel may not show the icon.
+      // something is connected, as its panel may not show the icon. On macOS
+      // the window itself hides on close (MainFlutterWindow.swift): no close
+      // request arrives here.
       if (e is! wm.WindowCloseRequestedEvent) return;
       if (_icon != null && (!Platform.isLinux || _busy)) {
         e.request.cancel();
