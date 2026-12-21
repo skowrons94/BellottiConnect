@@ -73,8 +73,10 @@ press **Copy**. The rules:
   sums travel). ⋮ → **Verify copies** checks again later.
 
 The data pass through the device running the app: for large runs use a
-computer at the lab. Closing the window while connected only hides it (the
-tray icon brings it back); on Android the app keeps going in the background
+computer at the lab. On a computer, closing the window only hides it: the
+app keeps running in the menu bar (macOS) or tray (Windows, Linux), whose icon
+brings the window back, and *Quit* in the icon's menu ends it (on Linux only while
+connected, after asking); on Android the app keeps going in the background
 with a notification.
 
 **Remote desktop** buttons (Remote Desktop, NoMachine, VNC) open a tunnel and

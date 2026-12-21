@@ -1,7 +1,7 @@
 /// Desktop: an icon in the menu bar (macOS) or the taskbar tray (Windows,
 /// Linux) whose menu opens pages, files and terminals and lists the running
-/// tunnels. Closing the window while something is connected only hides it,
-/// so tunnels keep running; Quit in the menu ends everything.
+/// tunnels. Closing the window only hides it, so the app (and its tunnels)
+/// keeps running in the menu bar or tray; Quit in the menu ends everything.
 library;
 
 import 'dart:async';
@@ -36,11 +36,13 @@ class Desktop {
     if (!isDesktop) return;
     _window = wm.WindowManager.instance.getCurrent();
     _window?.addListener((e) {
-      // Closing while something is connected only hides the window: tunnels
-      // and copies keep running, the tray menu brings it back. Without a
-      // tray, a running copy is asked about first. Otherwise it quits.
+      // Closing only hides the window, as other menu-bar apps do: tunnels
+      // and copies keep running, the tray menu brings it back and Quit there
+      // ends the app. Without a tray, a running copy is asked about first;
+      // otherwise closing quits. Linux hides (after asking) only while
+      // something is connected, as its panel may not show the icon.
       if (e is! wm.WindowCloseRequestedEvent) return;
-      if (_icon != null && _busy) {
+      if (_icon != null && (!Platform.isLinux || _busy)) {
         e.request.cancel();
         // A Linux panel may not show tray icons (GNOME without its
         // extension): there the window would be gone for good. Ask.
@@ -64,14 +66,19 @@ class Desktop {
       );
       if (Platform.isMacOS) icon.isIconTemplate = true;
       icon.setTooltip('Bellotti Connect');
-      // macOS: a click opens the menu, as in the menu bar. Windows: a click
-      // shows the window, a right click the menu. Linux: the panel decides.
+      // macOS: a click or a right click opens the menu, as in the menu bar.
+      // Windows: a click shows the window, a right click the menu. Linux: the
+      // panel decides.
       icon.setContextMenuTrigger(
         Platform.isWindows ? tray.ContextMenuTrigger.rightClicked : tray.ContextMenuTrigger.clicked,
       );
       if (Platform.isWindows) {
         icon.addListener((e) {
           if (e is tray.TrayIconClickedEvent) show();
+        });
+      } else if (Platform.isMacOS) {
+        icon.addListener((e) {
+          if (e is tray.TrayIconRightClickedEvent) icon.openContextMenu();
         });
       }
       _build();
