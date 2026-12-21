@@ -13,12 +13,13 @@ class MainFlutterWindow: NSWindow {
     super.awakeFromNib()
   }
 
-  // The close button (and Cmd-W) only hides the window, as in other menu-bar
-  // apps: tunnels and copies keep running, the menu-bar icon or the Dock
-  // brings the window back, and Quit (menu-bar icon, Cmd-Q) ends the app.
-  // Done here because a close request reaches Dart only after the window has
-  // already closed.
-  override func performClose(_ sender: Any?) {
-    orderOut(sender)
+  // Closing only hides the window, as in other menu-bar apps: tunnels and
+  // copies keep running, the menu-bar icon or the Dock brings the window
+  // back, and Quit (menu-bar icon, Cmd-Q) ends the app. Caught at -close:
+  // on current macOS the title bar's close button calls -close directly,
+  // not performClose: (Cmd-W ends there too), and a close request reaches
+  // Dart only after the window has gone.
+  override func close() {
+    orderOut(nil)
   }
 }

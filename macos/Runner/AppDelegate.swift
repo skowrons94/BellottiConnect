@@ -3,8 +3,10 @@ import FlutterMacOS
 
 @main
 class AppDelegate: FlutterAppDelegate {
+  // The app stays in the menu bar when its window is closed (hidden, see
+  // MainFlutterWindow.close); Quit in the menu-bar icon's menu or Cmd-Q ends it.
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-    return true
+    return false
   }
 
   // A click on the Dock icon brings back a window hidden to the menu bar.
