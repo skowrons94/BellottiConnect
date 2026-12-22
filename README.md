@@ -82,6 +82,17 @@ with a notification.
 **Remote desktop** buttons (Remote Desktop, NoMachine, VNC) open a tunnel and
 the desktop program; if none takes the link, `127.0.0.1:port` is copied.
 
+On Windows, **Remote Desktop** on **12C+12C DAQ** (`192.168.100.14`) opens the
+separate GNOME session inside Bellotti Connect. It requires Microsoft Edge
+WebView2 Runtime and the DAQ's `bellotti-desktop.service` user unit. The app
+starts the service over SSH, reads its temporary VNC credential from
+`$XDG_RUNTIME_DIR/bellotti-desktop/vnc-password`, and forwards RFB to TigerVNC
+on the DAQ's loopback port `5900`. The noVNC viewer is bundled with the app.
+Click inside the desktop to focus the remote keyboard.
+
+In **Terminal** on Windows, use **Ctrl+Shift+V** or the toolbar's **Paste**
+button to paste into the active SSH session.
+
 **Add a computer**: its address, your user name and the computer it is
 reached through; buttons for its pages under *Buttons*. It stays on this
 device.
