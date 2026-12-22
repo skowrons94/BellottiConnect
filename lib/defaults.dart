@@ -100,6 +100,7 @@ List<Host> _hosts() => [
     forwards: [
       Forward(label: 'WebDAQ', remotePort: 5001, localPort: 5001, url: 'http://127.0.0.1:{port}/'),
       Forward(label: 'Graphite', remotePort: 8080, localPort: 8080, url: 'http://127.0.0.1:{port}/'),
+      Forward(label: 'LunaDAQ', remotePort: 5001, localPort: 3001, url: 'http://127.0.0.1:{port}/'),
     ],
   ),
   Host(
