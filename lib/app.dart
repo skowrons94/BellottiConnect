@@ -66,7 +66,7 @@ class App {
       },
       // A DAQ, or another entry for the same computer as one.
       isDaq: (id) {
-        bool daq(Host h) => h.forwards.any((f) => f.label.toLowerCase() == 'webdaq');
+        bool daq(Host h) => h.forwards.any((f) => f.isWebDaq);
         final h = store.byId[id];
         if (h == null) return false;
         return daq(h) ||

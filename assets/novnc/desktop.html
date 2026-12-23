@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Remote Desktop</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #101518; color: #f0f3f5; font: 14px system-ui; }
+  body { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+  #status { padding: .65rem 1rem; text-align: center; }
+  #display { min-width: 0; min-height: 0; overflow: hidden; }
+</style>
+<div id="status" role="status">Connecting to the desktop…</div>
+<div id="display"></div>
+<script type="module" src="desktop.js"></script>
+</html>

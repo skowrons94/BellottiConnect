@@ -14,6 +14,8 @@ class Forward {
   /// Shown on the button, e.g. "WebDAQ".
   String label;
 
+  bool get isWebDaq => const {'webdaq', 'lunadaq'}.contains(label.toLowerCase());
+
   /// Where the remote end connects to, as seen from the host.
   String remoteHost;
   int remotePort;

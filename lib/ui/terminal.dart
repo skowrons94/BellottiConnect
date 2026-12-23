@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dartssh2/dartssh2.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
 
@@ -19,6 +22,8 @@ class TerminalScreen extends StatefulWidget {
 class _TerminalScreenState extends State<TerminalScreen> {
   final terminal = Terminal(maxLines: 10000);
   final controller = TerminalController();
+  final _terminalFocus = FocusNode();
+  static const _pasteShortcut = SingleActivator(LogicalKeyboardKey.keyV, control: true, shift: true);
   SSHSession? _session;
   bool _ctrl = false;
   bool _ended = false;
@@ -26,7 +31,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _start());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_start());
+    });
   }
 
   Future<void> _start() async {
@@ -48,6 +55,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
       return;
     }
     _session = session;
+    setState(() {});
+    _terminalFocus.requestFocus();
     terminal.onResize = (w, h, pw, ph) => session.resizeTerminal(w, h, pw, ph);
     terminal.onOutput = (data) {
       if (_ctrl && data.length == 1) {
@@ -60,6 +69,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
     session.stdout.cast<List<int>>().transform(const Utf8Decoder(allowMalformed: true)).listen(terminal.write);
     session.stderr.cast<List<int>>().transform(const Utf8Decoder(allowMalformed: true)).listen(terminal.write);
     session.done.then((_) {
+      _session = null;
+      terminal.onResize = null;
       terminal.onOutput = null; // typing after the end goes nowhere
       terminal.write('\r\n[closed]\r\n');
       if (mounted) setState(() => _ended = true);
@@ -69,7 +80,26 @@ class _TerminalScreenState extends State<TerminalScreen> {
   @override
   void dispose() {
     _session?.close();
+    _terminalFocus.dispose();
     super.dispose();
+  }
+
+  Future<void> _paste() async {
+    final session = _session;
+    if (session == null) return;
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted || !identical(session, _session)) return;
+    final text = data?.text;
+    if (text == null || text.isEmpty) return;
+    terminal.paste(text);
+    controller.clearSelection();
+    _terminalFocus.requestFocus();
+  }
+
+  KeyEventResult _handleWindowsKey(FocusNode _, KeyEvent event) {
+    if (!_pasteShortcut.accepts(event, HardwareKeyboard.instance)) return KeyEventResult.ignored;
+    unawaited(_paste());
+    return KeyEventResult.handled;
   }
 
   void _key(TerminalKey k) => terminal.keyInput(k);
@@ -80,7 +110,15 @@ class _TerminalScreenState extends State<TerminalScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.host.name),
-        actions: [if (_ended) IconButton(tooltip: 'Reconnect', icon: const Icon(Icons.refresh), onPressed: _start)],
+        actions: [
+          if (Platform.isWindows)
+            IconButton(
+              tooltip: 'Paste (Ctrl+Shift+V)',
+              icon: const Icon(Icons.content_paste),
+              onPressed: _session == null ? null : _paste,
+            ),
+          if (_ended) IconButton(tooltip: 'Reconnect', icon: const Icon(Icons.refresh), onPressed: _start),
+        ],
       ),
       body: SafeArea(
         child: Column(
@@ -93,7 +131,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
               child: TerminalView(
                 terminal,
                 controller: controller,
+                focusNode: _terminalFocus,
                 autofocus: true,
+                hardwareKeyboardOnly: Platform.isWindows,
+                onKeyEvent: Platform.isWindows ? _handleWindowsKey : null,
                 keyboardType: TextInputType.visiblePassword,
                 textStyle: const TerminalStyle(fontSize: 13),
                 theme: Theme.of(context).brightness == Brightness.dark ? TerminalThemes.defaultTheme : _lightTerminal,

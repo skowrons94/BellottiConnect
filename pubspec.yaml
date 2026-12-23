@@ -50,6 +50,7 @@ dependencies:
   wakelock_plus: ^1.8.2
   crypto: ^3.0.8
   flutter_local_notifications: ^23.2.0
+  webview_flutter_windows: ^1.3.2
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -69,6 +70,16 @@ dev_dependencies:
 flutter:
   assets:
     - assets/known_hosts
+    - assets/novnc/
+    - assets/novnc/core/
+    - assets/novnc/core/crypto/
+    - assets/novnc/core/decoders/
+    - assets/novnc/core/input/
+    - assets/novnc/core/util/
+    - assets/novnc/vendor/pako/
+    - assets/novnc/vendor/pako/lib/
+    - assets/novnc/vendor/pako/lib/utils/
+    - assets/novnc/vendor/pako/lib/zlib/
     - assets/icon/tray.png
     - assets/icon/tray_template.png
     - assets/vpn/lngs.ovpn

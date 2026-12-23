@@ -49,3 +49,13 @@ app.*.map.json
 
 # Screenshots rendered by tool/screens_test.dart
 tool/out/
+
+# Local connection profiles and runtime credentials
+/hosts.json
+/prefs.json
+/known_hosts
+/known_hosts.dropped
+/flutter_secure_storage.dat
+/vnc-password
+/vnc-auth
+/.env

@@ -15,6 +15,7 @@ import '../ssh.dart';
 import '../store.dart';
 import '../vpn.dart';
 import '../webdaq.dart';
+import 'desktop_control.dart';
 import 'files.dart';
 import 'host_edit.dart';
 import 'sync_screen.dart';
@@ -459,6 +460,15 @@ class HostCard extends StatelessWidget {
                     onPressed: () => Navigator.push(
                       context,
                       MaterialPageRoute<void>(builder: (_) => FilesScreen(host: h, path: path)),
+                    ),
+                  ),
+                if (Platform.isWindows && h.shell && h.hostname == '192.168.100.14')
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.desktop_windows_outlined, size: 18),
+                    label: const Text('Remote Desktop'),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(builder: (_) => DesktopControlScreen(host: h)),
                     ),
                   ),
                 for (final f in h.forwards) _ForwardButton(host: h, forward: f, tunnel: app.tunnels.find(h, f)),
