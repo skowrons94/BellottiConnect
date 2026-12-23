@@ -9,7 +9,7 @@ import 'home.dart';
 import 'tones.dart';
 
 /// The host's WebDAQ forward (by its label), or null.
-Forward? webdaqForward(Host h) => h.forwards.where((f) => f.label.toLowerCase() == 'webdaq').firstOrNull;
+Forward? webdaqForward(Host h) => h.forwards.where((f) => f.isWebDaq).firstOrNull;
 
 /// For tests and screenshots: reach WebDAQ another way (a local server).
 @visibleForTesting

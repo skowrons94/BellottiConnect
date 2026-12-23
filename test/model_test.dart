@@ -4,6 +4,17 @@ import 'package:bellotti_connect/transfer.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('the current DAQ has one LunaDAQ entry and remains a recognized DAQ', () {
+    final host = bellottiHosts().singleWhere((h) => h.id == 'daq-12c12c-2');
+    final daqs = host.forwards.where((f) => f.isWebDaq).toList();
+    expect(daqs, hasLength(1));
+    expect(daqs.single.label, 'LunaDAQ');
+    expect(daqs.single.remotePort, 5001);
+    expect(Forward(label: 'WebDAQ', remotePort: 3001).isWebDaq, isTrue);
+    expect(Forward(label: 'LUNADAQ', remotePort: 5001).isWebDaq, isTrue);
+    expect(Forward(label: 'Graphite', remotePort: 8080).isWebDaq, isFalse);
+  });
+
   Map<String, Host> byId(List<Host> hs) => {for (final h in hs) h.id: h};
 
   test('the route to shades-daq goes through its two jump hosts', () {
